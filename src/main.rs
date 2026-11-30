@@ -37,6 +37,9 @@ use cit_atlas::graph_viewer::{
 };
 use cit_atlas::gui::{capture_headless_screenshot_view, run_native_gui};
 use cit_atlas::integrity_bridges::run_full_corpus_screening;
+use cit_atlas::knowledge_backbone::{
+    compute_knowledge_backbone, export_backbone_csv, export_backbone_json,
+};
 use cit_atlas::models::{
     AnalyticsParams, CrawlOptions, SearchProvidersConfig, SearchRequest, SyntheticRegime,
 };
@@ -447,6 +450,30 @@ enum Commands {
 
         #[arg(long, default_value_t = false)]
         exclude_retracted: bool,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute Hummon-Doreian SPC Main Paths, RPYS landmark years, and Salton Coupling/Co-Citation
+    Backbone {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 12)]
+        top_k: usize,
 
         #[arg(long)]
         export_json: Option<PathBuf>,
@@ -1212,6 +1239,82 @@ fn main() {
                 export_impact_digest_csv(&analytics, horizon, csv_p)
                     .expect("Impact digest CSV write failed");
                 println!("Exported Impact Digest CSV -> {:?}", csv_p);
+            }
+        }
+        Some(Commands::Backbone {
+            from_db,
+            from_file,
+            horizon,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..Default::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_knowledge_backbone(&analytics, top_k);
+            println!(
+                "=== CitAtlas Knowledge Backbone (Horizon {}, {} papers, {} DAG edges, {} cycles broken) ===",
+                horizon, report.total_papers, report.dag_edges_used, report.cycles_broken
+            );
+            println!(
+                "  Sources: {} | Sinks: {} | Total source-to-sink paths: {:.0}",
+                report.source_count, report.sink_count, report.total_source_to_sink_paths
+            );
+            println!("  Global Main Path ({} steps):", report.global_main_path.len());
+            for step in &report.global_main_path {
+                println!(
+                    "    [{}] {} ({}, {}) SPC_norm={:.4}",
+                    step.step, step.short_cite, step.year, step.discipline, step.incoming_spc_norm
+                );
+            }
+            println!(
+                "  Top RPYS Landmark Years (5-yr median deviation):"
+            );
+            for yr in report.rpys_landmark_peaks.iter().take(6) {
+                println!(
+                    "    {} : cites={} | dev5={:+.1} | top={}",
+                    yr.year, yr.citations_received, yr.deviation_5yr, yr.top_cited_paper_cite
+                );
+            }
+            if !report.top_bibliographic_coupling.is_empty() {
+                println!("  Top Bibliographic Coupling Pairs (Salton cosine):");
+                for p in report.top_bibliographic_coupling.iter().take(5) {
+                    println!(
+                        "    {} <-> {} | cos={:.4} | shared={}",
+                        p.paper_a_cite, p.paper_b_cite, p.salton_cosine, p.shared_count
+                    );
+                }
+            }
+            if !report.top_co_citation.is_empty() {
+                println!("  Top Co-Citation Pairs (Salton cosine):");
+                for p in report.top_co_citation.iter().take(5) {
+                    println!(
+                        "    {} <-> {} | cos={:.4} | shared={}",
+                        p.paper_a_cite, p.paper_b_cite, p.salton_cosine, p.shared_count
+                    );
+                }
+            }
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_backbone_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Backbone JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_backbone_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Backbone CSV -> {:?}", csv_p);
             }
         }
     }
@@ -2256,5 +2359,40 @@ mod tests {
         assert!(csv_raw.contains("louvain_modularity_q"));
 
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cli_parses_backbone_subcommand_and_exports_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "backbone",
+            "--horizon",
+            "2026",
+            "--top-k",
+            "8",
+            "--export-json",
+            "bb.json",
+            "--export-csv",
+            "bb.csv",
+        ])
+        .expect("parse backbone subcommand");
+        match cli.command {
+            Some(Commands::Backbone {
+                horizon,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(top_k, 8);
+                assert_eq!(export_json, Some(PathBuf::from("bb.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("bb.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
     }
 }

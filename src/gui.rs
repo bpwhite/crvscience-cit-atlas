@@ -42,6 +42,9 @@ use crate::graph_viewer::{
     EgoSpotlightMode, GraphViewerState, NodeColorEncoding, NodeSizeEncoding, ViewerLayoutPreset,
 };
 use crate::integrity_bridges::run_full_corpus_screening;
+use crate::knowledge_backbone::{
+    compute_knowledge_backbone, export_backbone_csv, export_backbone_json, BackboneAnalysisReport,
+};
 use crate::models::{
     AnalyticsParams, BioEntityKind, CitationEdge, CorpusAnalytics, Discipline, DownloadItemReport, PaperRecord,
     RetractionStatus, ScreeningSummary, SearchHarvestSummary, SearchProvidersConfig, SearchRequest,
@@ -150,6 +153,7 @@ pub struct CitAtlasApp {
     pub corpus_label: String,
     pub params: AnalyticsParams,
     pub analytics: CorpusAnalytics,
+    pub backbone: BackboneAnalysisReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -296,6 +300,7 @@ impl CitAtlasApp {
         let (raw_papers, raw_edges) = build_empirical_corpus();
         let params = AnalyticsParams::default();
         let analytics = compute_corpus_analytics(&raw_papers, &raw_edges, &params);
+        let backbone = compute_knowledge_backbone(&analytics, 12);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -305,6 +310,7 @@ impl CitAtlasApp {
             corpus_label: "Empirical Landmark Corpus (47 Verified Works, 1948-2026)".to_string(),
             params,
             analytics,
+            backbone,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -390,6 +396,7 @@ impl CitAtlasApp {
 
     fn recompute_all(&mut self) {
         self.analytics = compute_corpus_analytics(&self.raw_papers, &self.raw_edges, &self.params);
+        self.backbone = compute_knowledge_backbone(&self.analytics, 12);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1600,6 +1607,8 @@ impl CitAtlasApp {
         let mut trigger_fit = false;
         let mut trigger_export_digest_json = false;
         let mut trigger_export_digest_csv = false;
+        let mut trigger_export_backbone_json = false;
+        let mut trigger_export_backbone_csv = false;
         let mut trigger_export_all_csv = false;
         let mut trigger_export_bundle_json = false;
 
@@ -1726,6 +1735,16 @@ impl CitAtlasApp {
                     {
                         trigger_export_digest_csv = true;
                     }
+                    if matches("export knowledge backbone spc main path rpys bibliographic coupling co-citation json")
+                        && ui.button("[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.JSON)").clicked()
+                    {
+                        trigger_export_backbone_json = true;
+                    }
+                    if matches("export knowledge backbone spc main path rpys bibliographic coupling co-citation csv")
+                        && ui.button("[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.CSV)").clicked()
+                    {
+                        trigger_export_backbone_csv = true;
+                    }
                     if matches("export all 10 csv tables suite")
                         && ui.button("[Export] All 10 RFC 4180 CSV Tables").clicked()
                     {
@@ -1792,6 +1811,26 @@ impl CitAtlasApp {
             match export_impact_digest_csv(&self.analytics, self.params.horizon_year, out_p) {
                 Ok(_) => {
                     self.status_banner = format!("Exported bibliometric impact digest to {}", out_p.display());
+                }
+                Err(e) => self.status_banner = e,
+            }
+            open = false;
+        }
+        if trigger_export_backbone_json {
+            let out_p = std::path::Path::new("cit_atlas_backbone.json");
+            match export_backbone_json(&self.backbone, out_p) {
+                Ok(_) => {
+                    self.status_banner = format!("Exported SPC main path, RPYS & coupling backbone to {}", out_p.display());
+                }
+                Err(e) => self.status_banner = e,
+            }
+            open = false;
+        }
+        if trigger_export_backbone_csv {
+            let out_p = std::path::Path::new("cit_atlas_backbone.csv");
+            match export_backbone_csv(&self.backbone, out_p) {
+                Ok(_) => {
+                    self.status_banner = format!("Exported SPC main path, RPYS & coupling CSV to {}", out_p.display());
                 }
                 Err(e) => self.status_banner = e,
             }
@@ -2409,6 +2448,162 @@ impl CitAtlasApp {
                 self.paint_overview_scatter(ui);
             });
         });
+
+        ui.add_space(6.0);
+        ui.collapsing(
+            format!(
+                "Knowledge Backbone: SPC Main Path ({} steps) · RPYS Landmarks ({}) · Coupling & Co-Citation",
+                self.backbone.global_main_path.len(),
+                self.backbone.rpys_landmark_peaks.len()
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(format!(
+                        "DAG: {} edges ({} cycles broken) | Sources: {} | Sinks: {} | Total S->T paths: {:.0}",
+                        self.backbone.dag_edges_used,
+                        self.backbone.cycles_broken,
+                        self.backbone.source_count,
+                        self.backbone.sink_count,
+                        self.backbone.total_source_to_sink_paths
+                    ));
+                    if ui.small_button("Export Backbone JSON").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name("cit_atlas_backbone.json")
+                            .save_file()
+                        {
+                            match export_backbone_json(&self.backbone, &p) {
+                                Ok(_) => {
+                                    self.status_banner = format!("Exported backbone JSON to {}", p.display());
+                                }
+                                Err(e) => self.status_banner = e,
+                            }
+                        }
+                    }
+                    if ui.small_button("Export Backbone CSV").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name("cit_atlas_backbone.csv")
+                            .save_file()
+                        {
+                            match export_backbone_csv(&self.backbone, &p) {
+                                Ok(_) => {
+                                    self.status_banner = format!("Exported backbone CSV to {}", p.display());
+                                }
+                                Err(e) => self.status_banner = e,
+                            }
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.label(RichText::new("Global SPC Main Path (Hummon-Doreian / Batagelj):").strong());
+                let main_steps: Vec<(String, String, i32, String, f64)> = self
+                    .backbone
+                    .global_main_path
+                    .iter()
+                    .map(|s| {
+                        (
+                            s.paper_id.clone(),
+                            s.short_cite.clone(),
+                            s.year,
+                            s.discipline.clone(),
+                            s.incoming_spc_norm,
+                        )
+                    })
+                    .collect();
+                ui.horizontal_wrapped(|ui| {
+                    for (idx, (pid, cite, yr, disc, spc_n)) in main_steps.iter().enumerate() {
+                        if idx > 0 {
+                            ui.weak("->");
+                        }
+                        let btn_lbl = if idx == 0 {
+                            format!("{cite} ({yr}, {disc})")
+                        } else {
+                            format!("{cite} ({yr}, {disc}, SPC={spc_n:.2})")
+                        };
+                        if ui
+                            .selectable_label(self.focused_paper_id == *pid, btn_lbl)
+                            .clicked()
+                        {
+                            self.select_paper(pid.clone());
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                let rpys_top: Vec<(i32, usize, f64, String, String)> = self
+                    .backbone
+                    .rpys_landmark_peaks
+                    .iter()
+                    .take(6)
+                    .map(|yr| {
+                        (
+                            yr.year,
+                            yr.citations_received,
+                            yr.deviation_5yr,
+                            yr.top_cited_paper_id.clone(),
+                            yr.top_cited_paper_cite.clone(),
+                        )
+                    })
+                    .collect();
+                let coupling_top: Vec<(String, String, f64, usize)> = self
+                    .backbone
+                    .top_bibliographic_coupling
+                    .iter()
+                    .take(3)
+                    .map(|p| {
+                        (
+                            p.paper_a_cite.clone(),
+                            p.paper_b_cite.clone(),
+                            p.salton_cosine,
+                            p.shared_count,
+                        )
+                    })
+                    .collect();
+                let cocite_top: Vec<(String, String, f64, usize)> = self
+                    .backbone
+                    .top_co_citation
+                    .iter()
+                    .take(3)
+                    .map(|p| {
+                        (
+                            p.paper_a_cite.clone(),
+                            p.paper_b_cite.clone(),
+                            p.salton_cosine,
+                            p.shared_count,
+                        )
+                    })
+                    .collect();
+                ui.columns(2, |cols| {
+                    cols[0].group(|ui| {
+                        ui.label(RichText::new("RPYS Landmark Years (5-Yr Median Deviation)").strong());
+                        for (year, cites, dev5, top_id, top_cite) in &rpys_top {
+                            ui.horizontal(|ui| {
+                                ui.monospace(format!("{}", year));
+                                ui.weak(format!("cites={} | dev5={:+.1}", cites, dev5));
+                                if !top_id.is_empty() && ui.small_button(top_cite).clicked() {
+                                    self.select_paper(top_id.clone());
+                                }
+                            });
+                        }
+                    });
+                    cols[1].group(|ui| {
+                        ui.label(RichText::new("Top Bibliographic Coupling & Co-Citation (Salton cos)").strong());
+                        for (a, b, cos, shared) in &coupling_top {
+                            ui.label(format!(
+                                "[Coupling] {} <-> {} | cos={:.3} (n={})",
+                                a, b, cos, shared
+                            ));
+                        }
+                        for (a, b, cos, shared) in &cocite_top {
+                            ui.label(format!(
+                                "[Co-Cite] {} <-> {} | cos={:.3} (n={})",
+                                a, b, cos, shared
+                            ));
+                        }
+                    });
+                });
+            },
+        );
 
         ui.add_space(6.0);
         ui.label(RichText::new("Scientometric Corpus Leaderboard").strong());
@@ -8328,5 +8523,25 @@ mod tests {
 
         step_key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
         assert!(!app.show_command_palette);
+    }
+
+    #[test]
+    fn headless_observatory_computes_spc_backbone_and_rpys() {
+        let ctx = egui::Context::default();
+        let mut app = CitAtlasApp::new_with_ctx(&ctx, false, "test".to_string());
+        assert!(app.backbone.global_main_path.len() >= 3);
+        assert!(!app.backbone.rpys_landmark_peaks.is_empty());
+        app.domain = ActiveDomain::Observatory;
+        let _ = ctx.run(
+            egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(1280.0, 800.0),
+                )),
+                ..Default::default()
+            },
+            |c| app.update_ui(c),
+        );
+        assert_eq!(app.backbone.total_papers, 47);
     }
 }

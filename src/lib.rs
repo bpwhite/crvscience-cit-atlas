@@ -33,6 +33,7 @@ pub mod export;
 pub mod graph_viewer;
 pub mod gui;
 pub mod integrity_bridges;
+pub mod knowledge_backbone;
 pub mod models;
 pub mod rate_limiter;
 pub mod search_providers;
