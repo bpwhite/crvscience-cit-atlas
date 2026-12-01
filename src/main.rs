@@ -32,6 +32,9 @@ use cit_atlas::export::{
     export_integrity_and_datacite_csv, export_jsd_matrix_csv, export_metrics_csv,
     export_raw_papers_csv, export_synthesis_svg, export_topic_drift_csv,
 };
+use cit_atlas::field_audit::{
+    compute_field_audit, export_field_audit_csv, export_field_audit_json,
+};
 use cit_atlas::graph_viewer::{
     compute_preset_positions, NodeColorEncoding, ViewerLayoutPreset,
 };
@@ -473,6 +476,30 @@ enum Commands {
         exclude_retracted: bool,
 
         #[arg(long, default_value_t = 12)]
+        top_k: usize,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute field-normalized MNCS & PP_top10%, Bradford venue zones, and Lotka author productivity
+    FieldAudit {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 15)]
         top_k: usize,
 
         #[arg(long)]
@@ -1317,6 +1344,103 @@ fn main() {
                 println!("Exported Backbone CSV -> {:?}", csv_p);
             }
         }
+        Some(Commands::FieldAudit {
+            from_db,
+            from_file,
+            horizon,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..Default::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_field_audit(&analytics, horizon, top_k);
+            println!(
+                "=== CitAtlas Field-Normalized Impact, Bradford & Lotka Audit (Horizon {}, {} papers, {} cites) ===",
+                horizon, report.total_papers, report.total_citations
+            );
+            println!(
+                "  Corpus MNCS = {:.4} | PP_top10% = {:.2}% | Lotka alpha = {:.3} (D_KS = {:.4}) | Bradford k_B = {:.2}",
+                report.corpus_mncs,
+                report.corpus_pp_top10_pct,
+                report.lotka_summary.lotka_alpha_mle,
+                report.lotka_summary.ks_goodness_of_fit,
+                report.bradford_summary.bradford_multiplier_k
+            );
+            println!("  Discipline Scorecard:");
+            for d in &report.disciplines {
+                println!(
+                    "    {:<4} n={:>3}  cites={:>6}  MNCS={:.3}  PP_top10={:>5.1}%  h={:>2}  mean_CD={:+.3}",
+                    d.discipline_code,
+                    d.paper_count,
+                    d.total_citations,
+                    d.mncs,
+                    d.pp_top10_pct,
+                    d.h_index,
+                    d.mean_disruption_cd
+                );
+            }
+            println!(
+                "  Bradford Zones (venues {} / {} / {} | papers {} / {} / {}):",
+                report.bradford_summary.zone1_venues,
+                report.bradford_summary.zone2_venues,
+                report.bradford_summary.zone3_venues,
+                report.bradford_summary.zone1_papers,
+                report.bradford_summary.zone2_papers,
+                report.bradford_summary.zone3_papers
+            );
+            for v in report.top_venues.iter().take(6) {
+                println!(
+                    "    #{} [Z{}] {:<32} n={:>2}  cites={:>5}  MNCS={:.3}  PP_top10={:>5.1}%",
+                    v.rank,
+                    v.bradford_zone,
+                    v.venue,
+                    v.paper_count,
+                    v.total_citations,
+                    v.mncs,
+                    v.pp_top10_pct
+                );
+            }
+            println!(
+                "  Top Authors ({} unique, {:.1}% single-paper):",
+                report.lotka_summary.unique_authors, report.lotka_summary.single_paper_share_pct
+            );
+            for a in report.top_authors.iter().take(6) {
+                println!(
+                    "    #{} {:<24} papers={} (frac {:.2})  h={}  g={}  frac_cites={:.1}  mean_NCS={:.3}",
+                    a.rank,
+                    a.author,
+                    a.paper_count,
+                    a.fractional_papers,
+                    a.h_index,
+                    a.g_index,
+                    a.fractional_citations,
+                    a.mean_ncs
+                );
+            }
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_field_audit_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Field Audit JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_field_audit_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Field Audit CSV -> {:?}", csv_p);
+            }
+        }
     }
     flush_stdio();
 }
@@ -1508,7 +1632,10 @@ mod tests {
     use cit_atlas::crawler::{is_path_allowed_by_robots, parse_google_scholar_html};
     use cit_atlas::downloader::is_valid_pdf_bytes;
     use cit_atlas::export::{csv_escape, export_all_csv_suite, export_gexf, export_graphml};
-    use cit_atlas::graph_viewer::{
+    use cit_atlas::field_audit::{
+    compute_field_audit, export_field_audit_csv, export_field_audit_json,
+};
+use cit_atlas::graph_viewer::{
         compute_preset_positions, compute_spotlight_mask, EgoSpotlightMode, GraphViewerState,
         NodeColorEncoding, ViewerLayoutPreset,
     };
@@ -2394,5 +2521,57 @@ mod tests {
             }
             other => panic!("Unexpected command: {:?}", other),
         }
+    }
+
+    #[test]
+    fn cli_parses_field_audit_subcommand_and_exports_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "field-audit",
+            "--horizon",
+            "2026",
+            "--top-k",
+            "10",
+            "--export-json",
+            "fa.json",
+            "--export-csv",
+            "fa.csv",
+        ])
+        .expect("parse field-audit subcommand");
+        match cli.command {
+            Some(Commands::FieldAudit {
+                horizon,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(top_k, 10);
+                assert_eq!(export_json, Some(PathBuf::from("fa.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("fa.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
+
+        let (papers, edges) = build_empirical_corpus();
+        let analytics = compute_corpus_analytics(&papers, &edges, &AnalyticsParams::default());
+        let report = compute_field_audit(&analytics, 2026, 10);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "cit_atlas_field_audit_cli_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let jp = tmp_dir.join("field_audit.json");
+        let cp = tmp_dir.join("field_audit.csv");
+        export_field_audit_json(&report, &jp).expect("json");
+        export_field_audit_csv(&report, &cp).expect("csv");
+        assert!(std::fs::read_to_string(&jp).expect("read json").contains("lotka_alpha_mle"));
+        assert!(std::fs::read_to_string(&cp).expect("read csv").contains("bradford_venue,"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

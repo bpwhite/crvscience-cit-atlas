@@ -30,6 +30,7 @@ pub mod corpus;
 pub mod crawler;
 pub mod downloader;
 pub mod export;
+pub mod field_audit;
 pub mod graph_viewer;
 pub mod gui;
 pub mod integrity_bridges;

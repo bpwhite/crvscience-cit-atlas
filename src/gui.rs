@@ -37,6 +37,9 @@ use crate::export::{
     export_integrity_and_datacite_csv, export_jsd_matrix_csv, export_metrics_csv,
     export_raw_papers_csv, export_synthesis_svg, export_topic_drift_csv, format_bibtex_corpus,
 };
+use crate::field_audit::{
+    compute_field_audit, export_field_audit_csv, export_field_audit_json, FieldAuditReport,
+};
 use crate::graph_viewer::{
     compute_spotlight_mask, node_radius_for_encoding, node_rgb_for_encoding, BioNodeFilter,
     EgoSpotlightMode, GraphViewerState, NodeColorEncoding, NodeSizeEncoding, ViewerLayoutPreset,
@@ -154,6 +157,7 @@ pub struct CitAtlasApp {
     pub params: AnalyticsParams,
     pub analytics: CorpusAnalytics,
     pub backbone: BackboneAnalysisReport,
+    pub field_audit: FieldAuditReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -165,6 +169,8 @@ pub struct CitAtlasApp {
     pub show_about_window: bool,
     pub show_command_palette: bool,
     pub palette_query: String,
+    pub palette_selected_idx: usize,
+    pub palette_last_query: String,
     pub status_banner: String,
 
     // Velocity tab
@@ -301,6 +307,7 @@ impl CitAtlasApp {
         let params = AnalyticsParams::default();
         let analytics = compute_corpus_analytics(&raw_papers, &raw_edges, &params);
         let backbone = compute_knowledge_backbone(&analytics, 12);
+        let field_audit = compute_field_audit(&analytics, params.horizon_year, 15);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -311,6 +318,7 @@ impl CitAtlasApp {
             params,
             analytics,
             backbone,
+            field_audit,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -320,6 +328,8 @@ impl CitAtlasApp {
             show_about_window: false,
             show_command_palette: false,
             palette_query: String::new(),
+            palette_selected_idx: 0,
+            palette_last_query: String::new(),
             status_banner: "Ready — 47 verified landmark papers and 78 citation edges loaded.".to_string(),
             compared_ids: vec![
                 "shannon1948".to_string(),
@@ -397,6 +407,7 @@ impl CitAtlasApp {
     fn recompute_all(&mut self) {
         self.analytics = compute_corpus_analytics(&self.raw_papers, &self.raw_edges, &self.params);
         self.backbone = compute_knowledge_backbone(&self.analytics, 12);
+        self.field_audit = compute_field_audit(&self.analytics, self.params.horizon_year, 15);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1274,6 +1285,9 @@ impl CitAtlasApp {
 
         if ctx.input(|i| (i.modifiers.ctrl || i.modifiers.command) && i.key_pressed(egui::Key::K)) {
             self.show_command_palette = !self.show_command_palette;
+            if self.show_command_palette {
+                self.palette_selected_idx = 0;
+            }
         }
         if ctx.input(|i| i.key_pressed(egui::Key::F1)) {
             self.show_about_window = !self.show_about_window;
@@ -1598,25 +1612,200 @@ impl CitAtlasApp {
 
 impl CitAtlasApp {
     fn draw_command_palette_modal(&mut self, ctx: &egui::Context) {
+        #[derive(Clone)]
+        enum PaletteAction {
+            Domain(ActiveDomain),
+            Size(NodeSizeEncoding),
+            Color(NodeColorEncoding),
+            Layout(ViewerLayoutPreset),
+            TogglePhysics,
+            FitGraph,
+            ExportDigestJson,
+            ExportDigestCsv,
+            ExportBackboneJson,
+            ExportBackboneCsv,
+            ExportFieldAuditJson,
+            ExportFieldAuditCsv,
+            ExportAllCsv,
+            ExportBundleJson,
+        }
+
         let mut open = self.show_command_palette;
-        let mut chosen_domain: Option<ActiveDomain> = None;
-        let mut chosen_size: Option<NodeSizeEncoding> = None;
-        let mut chosen_color: Option<NodeColorEncoding> = None;
-        let mut chosen_layout: Option<ViewerLayoutPreset> = None;
-        let mut trigger_toggle_physics = false;
-        let mut trigger_fit = false;
-        let mut trigger_export_digest_json = false;
-        let mut trigger_export_digest_csv = false;
-        let mut trigger_export_backbone_json = false;
-        let mut trigger_export_backbone_csv = false;
-        let mut trigger_export_all_csv = false;
-        let mut trigger_export_bundle_json = false;
+        if self.palette_query != self.palette_last_query {
+            self.palette_selected_idx = 0;
+            self.palette_last_query = self.palette_query.clone();
+        }
+
+        let q = self.palette_query.trim().to_ascii_lowercase();
+        let matches = |hay: &str| -> bool {
+            q.is_empty()
+                || q.split_whitespace()
+                    .all(|tok| hay.to_ascii_lowercase().contains(tok))
+        };
+
+        let mut entries: Vec<(String, bool, PaletteAction)> = Vec::new();
+        let view_items = [
+            (ActiveDomain::SearchAndDownload, "1. Literature Search (Publish or Perish) view tab"),
+            (ActiveDomain::NetworkGraphViewer, "2. Citation Graph Viewer wgpu network view tab"),
+            (ActiveDomain::Observatory, "3. Observatory metrics dashboard view tab"),
+            (ActiveDomain::VelocityAndAwakening, "4. Velocity & Sleeping Beauty Awakening view tab"),
+            (ActiveDomain::BridgeCartography, "5. Bridge Cartography Burt Guimera-Amaral view tab"),
+            (ActiveDomain::CommunitiesLouvainInfomap, "6. Louvain Modularity & Infomap Flow view tab"),
+            (ActiveDomain::TopicDriftMiJsd, "7. Topic Drift MI & JSD Divergence view tab"),
+            (ActiveDomain::LedgerAndLab, "8. SQLite Ledger & CSV Export Suite view tab"),
+            (ActiveDomain::RateLimiterAndAudit, "9. Rate Limiter & Crawl Audit Telemetry view tab"),
+        ];
+        for (dom, label) in view_items {
+            if matches(label) {
+                entries.push((format!("[View] {label}"), self.domain == dom, PaletteAction::Domain(dom)));
+            }
+        }
+        let size_items = [
+            (NodeSizeEncoding::BrandesBetweenness, "Centrality: Brandes Betweenness CB_u size metric"),
+            (NodeSizeEncoding::InCitations, "Centrality: In-Corpus Citations size metric"),
+            (NodeSizeEncoding::InfomapFlow, "Centrality: Ergodic PageRank / Infomap Flow size metric"),
+            (NodeSizeEncoding::VelocityVExp, "Centrality: Exponential Decay Velocity v_exp size metric"),
+            (NodeSizeEncoding::SleepingBeautyB, "Centrality: Sleeping Beauty B coefficient size metric"),
+            (NodeSizeEncoding::DataCiteDownloads, "Centrality: DataCite Artifact Downloads size metric"),
+            (NodeSizeEncoding::BioEntityBridges, "Centrality: Bio-Entity Bridges UniProt PDB EPMC size metric"),
+        ];
+        for (sz, label) in size_items {
+            if matches(label) {
+                entries.push((
+                    format!("[Metric] {label}"),
+                    self.graph_viewer.size_by == sz,
+                    PaletteAction::Size(sz),
+                ));
+            }
+        }
+        let color_items = [
+            (NodeColorEncoding::Discipline, "Overlay: Discipline Color Clusters"),
+            (NodeColorEncoding::LouvainCommunity, "Overlay: Louvain Q Community Clusters"),
+            (NodeColorEncoding::InfomapModule, "Overlay: Infomap Flow Module Clusters"),
+            (NodeColorEncoding::VelocityVExp, "Overlay: Citation Decay Velocity Heatmap"),
+            (NodeColorEncoding::SleepingBeautyB, "Overlay: Sleeping Beauty Awakening Overlay"),
+            (NodeColorEncoding::IntegrityStatus, "Overlay: Retraction Watch Integrity Overlay"),
+            (NodeColorEncoding::BioEntityRichness, "Overlay: Bio-Entity Richness Overlay"),
+        ];
+        for (col, label) in color_items {
+            if matches(label) {
+                entries.push((
+                    format!("[Overlay] {label}"),
+                    self.graph_viewer.color_by == col,
+                    PaletteAction::Color(col),
+                ));
+            }
+        }
+        let layout_items = [
+            (ViewerLayoutPreset::ForceAtlas2, "Layout: ForceAtlas2 Physics"),
+            (ViewerLayoutPreset::HierarchicalDag, "Layout: Chronological DAG"),
+            (ViewerLayoutPreset::CommunityGalaxies, "Layout: Community Galaxies"),
+            (ViewerLayoutPreset::RadialEgo, "Layout: Radial Ego Rings"),
+            (ViewerLayoutPreset::CartographicPlane, "Layout: Cartographic (P, z) Plane"),
+        ];
+        for (lay, label) in layout_items {
+            if matches(label) {
+                entries.push((
+                    format!("[Layout] {label}"),
+                    self.graph_viewer.layout == lay,
+                    PaletteAction::Layout(lay),
+                ));
+            }
+        }
+        let static_actions = [
+            (
+                "toggle forceatlas2 physics simulation space",
+                "[Graph] Toggle ForceAtlas2 Physics Simulation (Space)",
+                PaletteAction::TogglePhysics,
+            ),
+            (
+                "fit camera reset graph viewport",
+                "[Graph] Fit Camera to Active Graph (R)",
+                PaletteAction::FitGraph,
+            ),
+            (
+                "export bibliometric impact digest json h-index g-index i10 pagerank modularity",
+                "[Export] Bibliometric Impact Digest (.JSON)",
+                PaletteAction::ExportDigestJson,
+            ),
+            (
+                "export bibliometric impact digest csv h-index g-index i10 pagerank modularity",
+                "[Export] Bibliometric Impact Digest (.CSV)",
+                PaletteAction::ExportDigestCsv,
+            ),
+            (
+                "export knowledge backbone spc main path rpys bibliographic coupling co-citation json",
+                "[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.JSON)",
+                PaletteAction::ExportBackboneJson,
+            ),
+            (
+                "export knowledge backbone spc main path rpys bibliographic coupling co-citation csv",
+                "[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.CSV)",
+                PaletteAction::ExportBackboneCsv,
+            ),
+            (
+                "export field normalized mncs pp_top10 bradford law lotka alpha audit json",
+                "[Export] Field-Normalized Impact, Bradford & Lotka Audit (.JSON)",
+                PaletteAction::ExportFieldAuditJson,
+            ),
+            (
+                "export field normalized mncs pp_top10 bradford law lotka alpha audit csv",
+                "[Export] Field-Normalized Impact, Bradford & Lotka Audit (.CSV)",
+                PaletteAction::ExportFieldAuditCsv,
+            ),
+            (
+                "export all 10 csv tables suite",
+                "[Export] All 10 RFC 4180 CSV Tables",
+                PaletteAction::ExportAllCsv,
+            ),
+            (
+                "export graph bundle json",
+                "[Export] Graph Bundle (.JSON)",
+                PaletteAction::ExportBundleJson,
+            ),
+        ];
+        for (search_hay, label, act) in static_actions {
+            if matches(search_hay) || matches(label) {
+                entries.push((label.to_string(), false, act));
+            }
+        }
+
+        if entries.is_empty() {
+            self.palette_selected_idx = 0;
+        } else {
+            self.palette_selected_idx = self.palette_selected_idx.min(entries.len() - 1);
+        }
+
+        let (key_down, key_up, key_enter) = ctx.input(|i| {
+            (
+                i.key_pressed(egui::Key::ArrowDown),
+                i.key_pressed(egui::Key::ArrowUp),
+                i.key_pressed(egui::Key::Enter),
+            )
+        });
+        let nav_moved = key_down || key_up;
+        if !entries.is_empty() {
+            if key_down {
+                self.palette_selected_idx = (self.palette_selected_idx + 1) % entries.len();
+            } else if key_up {
+                self.palette_selected_idx = if self.palette_selected_idx == 0 {
+                    entries.len() - 1
+                } else {
+                    self.palette_selected_idx - 1
+                };
+            }
+        }
+
+        let mut triggered: Option<PaletteAction> = None;
+        if key_enter && !entries.is_empty() {
+            triggered = Some(entries[self.palette_selected_idx].2.clone());
+        }
 
         egui::Window::new("CitAtlas Command Palette (Ctrl+K)")
             .open(&mut open)
             .collapsible(false)
             .resizable(false)
-            .default_width(540.0)
+            .default_width(560.0)
             .anchor(Align2::CENTER_TOP, [0.0, 64.0])
             .show(ctx, |ui| {
                 let resp = ui.add(
@@ -1626,231 +1815,126 @@ impl CitAtlasApp {
                         .hint_text("Filter views, centrality metrics, cluster overlays, layouts, or exports..."),
                 );
                 resp.request_focus();
+                ui.weak("Tip: Use Up/Down + Enter to execute, Esc to close.");
                 ui.separator();
 
-                let q = self.palette_query.trim().to_ascii_lowercase();
-                let matches = |hay: &str| -> bool {
-                    q.is_empty()
-                        || q.split_whitespace()
-                            .all(|tok| hay.to_ascii_lowercase().contains(tok))
-                };
-
                 egui::ScrollArea::vertical().max_height(360.0).show(ui, |ui| {
-                    let view_items = [
-                        (ActiveDomain::SearchAndDownload, "1. Literature Search (Publish or Perish) view tab"),
-                        (ActiveDomain::NetworkGraphViewer, "2. Citation Graph Viewer wgpu network view tab"),
-                        (ActiveDomain::Observatory, "3. Observatory metrics dashboard view tab"),
-                        (ActiveDomain::VelocityAndAwakening, "4. Velocity & Sleeping Beauty Awakening view tab"),
-                        (ActiveDomain::BridgeCartography, "5. Bridge Cartography Burt Guimera-Amaral view tab"),
-                        (ActiveDomain::CommunitiesLouvainInfomap, "6. Louvain Modularity & Infomap Flow view tab"),
-                        (ActiveDomain::TopicDriftMiJsd, "7. Topic Drift MI & JSD Divergence view tab"),
-                        (ActiveDomain::LedgerAndLab, "8. SQLite Ledger & CSV Export Suite view tab"),
-                        (ActiveDomain::RateLimiterAndAudit, "9. Rate Limiter & Crawl Audit Telemetry view tab"),
-                    ];
-                    for (dom, label) in view_items {
-                        if matches(label)
-                            && ui
-                                .selectable_label(self.domain == dom, format!("[View] {label}"))
-                                .clicked()
-                        {
-                            chosen_domain = Some(dom);
+                    if entries.is_empty() {
+                        ui.weak("No matching commands.");
+                    } else {
+                        for (idx, (label, is_active, act)) in entries.iter().enumerate() {
+                            let is_kbd_sel = idx == self.palette_selected_idx;
+                            let mut text = RichText::new(label);
+                            if is_kbd_sel {
+                                text = text.strong().color(Color32::from_rgb(250, 204, 21));
+                            }
+                            let row = ui.selectable_label(is_kbd_sel || *is_active, text);
+                            if nav_moved && is_kbd_sel {
+                                row.scroll_to_me(Some(egui::Align::Center));
+                            }
+                            if row.clicked() {
+                                self.palette_selected_idx = idx;
+                                triggered = Some(act.clone());
+                            }
                         }
-                    }
-
-                    ui.separator();
-                    let size_items = [
-                        (NodeSizeEncoding::BrandesBetweenness, "Centrality: Brandes Betweenness CB_u size metric"),
-                        (NodeSizeEncoding::InCitations, "Centrality: In-Corpus Citations size metric"),
-                        (NodeSizeEncoding::InfomapFlow, "Centrality: Ergodic PageRank / Infomap Flow size metric"),
-                        (NodeSizeEncoding::VelocityVExp, "Centrality: Exponential Decay Velocity v_exp size metric"),
-                        (NodeSizeEncoding::SleepingBeautyB, "Centrality: Sleeping Beauty B coefficient size metric"),
-                        (NodeSizeEncoding::DataCiteDownloads, "Centrality: DataCite Artifact Downloads size metric"),
-                        (NodeSizeEncoding::BioEntityBridges, "Centrality: Bio-Entity Bridges UniProt PDB EPMC size metric"),
-                    ];
-                    for (sz, label) in size_items {
-                        if matches(label)
-                            && ui
-                                .selectable_label(self.graph_viewer.size_by == sz, format!("[Metric] {label}"))
-                                .clicked()
-                        {
-                            chosen_size = Some(sz);
-                        }
-                    }
-
-                    ui.separator();
-                    let color_items = [
-                        (NodeColorEncoding::Discipline, "Overlay: Discipline Color Clusters"),
-                        (NodeColorEncoding::LouvainCommunity, "Overlay: Louvain Q Community Clusters"),
-                        (NodeColorEncoding::InfomapModule, "Overlay: Infomap Flow Module Clusters"),
-                        (NodeColorEncoding::VelocityVExp, "Overlay: Citation Decay Velocity Heatmap"),
-                        (NodeColorEncoding::SleepingBeautyB, "Overlay: Sleeping Beauty Awakening Overlay"),
-                        (NodeColorEncoding::IntegrityStatus, "Overlay: Retraction Watch Integrity Overlay"),
-                        (NodeColorEncoding::BioEntityRichness, "Overlay: Bio-Entity Richness Overlay"),
-                    ];
-                    for (col, label) in color_items {
-                        if matches(label)
-                            && ui
-                                .selectable_label(self.graph_viewer.color_by == col, format!("[Overlay] {label}"))
-                                .clicked()
-                        {
-                            chosen_color = Some(col);
-                        }
-                    }
-
-                    let layout_items = [
-                        (ViewerLayoutPreset::ForceAtlas2, "Layout: ForceAtlas2 Physics"),
-                        (ViewerLayoutPreset::HierarchicalDag, "Layout: Chronological DAG"),
-                        (ViewerLayoutPreset::CommunityGalaxies, "Layout: Community Galaxies"),
-                        (ViewerLayoutPreset::RadialEgo, "Layout: Radial Ego Rings"),
-                        (ViewerLayoutPreset::CartographicPlane, "Layout: Cartographic (P, z) Plane"),
-                    ];
-                    for (lay, label) in layout_items {
-                        if matches(label)
-                            && ui
-                                .selectable_label(self.graph_viewer.layout == lay, format!("[Layout] {label}"))
-                                .clicked()
-                        {
-                            chosen_layout = Some(lay);
-                        }
-                    }
-
-                    ui.separator();
-                    if matches("toggle forceatlas2 physics simulation space")
-                        && ui.button("[Graph] Toggle ForceAtlas2 Physics Simulation (Space)").clicked()
-                    {
-                        trigger_toggle_physics = true;
-                    }
-                    if matches("fit camera reset graph viewport")
-                        && ui.button("[Graph] Fit Camera to Active Graph (R)").clicked()
-                    {
-                        trigger_fit = true;
-                    }
-                    if matches("export bibliometric impact digest json h-index g-index i10 pagerank modularity")
-                        && ui.button("[Export] Bibliometric Impact Digest (.JSON)").clicked()
-                    {
-                        trigger_export_digest_json = true;
-                    }
-                    if matches("export bibliometric impact digest csv h-index g-index i10 pagerank modularity")
-                        && ui.button("[Export] Bibliometric Impact Digest (.CSV)").clicked()
-                    {
-                        trigger_export_digest_csv = true;
-                    }
-                    if matches("export knowledge backbone spc main path rpys bibliographic coupling co-citation json")
-                        && ui.button("[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.JSON)").clicked()
-                    {
-                        trigger_export_backbone_json = true;
-                    }
-                    if matches("export knowledge backbone spc main path rpys bibliographic coupling co-citation csv")
-                        && ui.button("[Export] Knowledge Backbone: SPC Main Path, RPYS & Coupling (.CSV)").clicked()
-                    {
-                        trigger_export_backbone_csv = true;
-                    }
-                    if matches("export all 10 csv tables suite")
-                        && ui.button("[Export] All 10 RFC 4180 CSV Tables").clicked()
-                    {
-                        trigger_export_all_csv = true;
-                    }
-                    if matches("export graph bundle json")
-                        && ui.button("[Export] Graph Bundle (.JSON)").clicked()
-                    {
-                        trigger_export_bundle_json = true;
                     }
                 });
             });
 
-        if let Some(d) = chosen_domain {
-            self.domain = d;
-            open = false;
-        }
-        if let Some(sz) = chosen_size {
-            self.graph_viewer.size_by = sz;
-            self.domain = ActiveDomain::NetworkGraphViewer;
-            self.bump_gpu_revision();
-            open = false;
-        }
-        if let Some(col) = chosen_color {
-            self.graph_viewer.color_by = col;
-            self.domain = ActiveDomain::NetworkGraphViewer;
-            if matches!(
-                self.graph_viewer.layout,
-                ViewerLayoutPreset::CommunityGalaxies | ViewerLayoutPreset::CartographicPlane
-            ) {
-                self.recompute_layout();
-            }
-            self.bump_gpu_revision();
-            open = false;
-        }
-        if let Some(lay) = chosen_layout {
-            self.graph_viewer.layout = lay;
-            self.domain = ActiveDomain::NetworkGraphViewer;
-            self.recompute_layout();
-            self.bump_gpu_revision();
-            open = false;
-        }
-        if trigger_toggle_physics {
-            self.graph_viewer.physics_running = !self.graph_viewer.physics_running;
-            self.domain = ActiveDomain::NetworkGraphViewer;
-            open = false;
-        }
-        if trigger_fit {
-            self.fit_graph_to_viewport();
-            open = false;
-        }
-        if trigger_export_digest_json {
-            let out_p = std::path::Path::new("cit_atlas_impact_digest.json");
-            match export_impact_digest_json(&self.analytics, self.params.horizon_year, out_p) {
-                Ok(_) => {
-                    self.status_banner = format!("Exported bibliometric impact digest to {}", out_p.display());
+        if let Some(action) = triggered {
+            match action {
+                PaletteAction::Domain(d) => {
+                    self.domain = d;
                 }
-                Err(e) => self.status_banner = e,
-            }
-            open = false;
-        }
-        if trigger_export_digest_csv {
-            let out_p = std::path::Path::new("cit_atlas_impact_digest.csv");
-            match export_impact_digest_csv(&self.analytics, self.params.horizon_year, out_p) {
-                Ok(_) => {
-                    self.status_banner = format!("Exported bibliometric impact digest to {}", out_p.display());
+                PaletteAction::Size(sz) => {
+                    self.graph_viewer.size_by = sz;
+                    self.domain = ActiveDomain::NetworkGraphViewer;
+                    self.bump_gpu_revision();
                 }
-                Err(e) => self.status_banner = e,
-            }
-            open = false;
-        }
-        if trigger_export_backbone_json {
-            let out_p = std::path::Path::new("cit_atlas_backbone.json");
-            match export_backbone_json(&self.backbone, out_p) {
-                Ok(_) => {
-                    self.status_banner = format!("Exported SPC main path, RPYS & coupling backbone to {}", out_p.display());
+                PaletteAction::Color(col) => {
+                    self.graph_viewer.color_by = col;
+                    self.domain = ActiveDomain::NetworkGraphViewer;
+                    if matches!(
+                        self.graph_viewer.layout,
+                        ViewerLayoutPreset::CommunityGalaxies | ViewerLayoutPreset::CartographicPlane
+                    ) {
+                        self.recompute_layout();
+                    }
+                    self.bump_gpu_revision();
                 }
-                Err(e) => self.status_banner = e,
-            }
-            open = false;
-        }
-        if trigger_export_backbone_csv {
-            let out_p = std::path::Path::new("cit_atlas_backbone.csv");
-            match export_backbone_csv(&self.backbone, out_p) {
-                Ok(_) => {
-                    self.status_banner = format!("Exported SPC main path, RPYS & coupling CSV to {}", out_p.display());
+                PaletteAction::Layout(lay) => {
+                    self.graph_viewer.layout = lay;
+                    self.domain = ActiveDomain::NetworkGraphViewer;
+                    self.recompute_layout();
+                    self.bump_gpu_revision();
                 }
-                Err(e) => self.status_banner = e,
-            }
-            open = false;
-        }
-        if trigger_export_all_csv {
-            let out_d = std::path::Path::new(self.csv_export_dir_input.trim());
-            match export_all_csv_suite(&self.raw_papers, &self.raw_edges, &self.analytics, out_d) {
-                Ok(files) => {
-                    self.status_banner = format!("Exported {} CSV tables to {}", files.len(), out_d.display());
+                PaletteAction::TogglePhysics => {
+                    self.graph_viewer.physics_running = !self.graph_viewer.physics_running;
+                    self.domain = ActiveDomain::NetworkGraphViewer;
                 }
-                Err(e) => self.status_banner = e,
-            }
-            open = false;
-        }
-        if trigger_export_bundle_json {
-            let out_p = std::path::Path::new("cit_atlas_bundle.json");
-            match export_bundle_json(&self.raw_papers, &self.raw_edges, &self.analytics, out_p) {
-                Ok(_) => self.status_banner = format!("Exported graph bundle to {}", out_p.display()),
-                Err(e) => self.status_banner = e,
+                PaletteAction::FitGraph => {
+                    self.fit_graph_to_viewport();
+                }
+                PaletteAction::ExportDigestJson => {
+                    let out_p = std::path::Path::new("cit_atlas_impact_digest.json");
+                    self.status_banner =
+                        match export_impact_digest_json(&self.analytics, self.params.horizon_year, out_p) {
+                            Ok(_) => format!("Exported bibliometric impact digest to {}", out_p.display()),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportDigestCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_impact_digest.csv");
+                    self.status_banner =
+                        match export_impact_digest_csv(&self.analytics, self.params.horizon_year, out_p) {
+                            Ok(_) => format!("Exported bibliometric impact digest to {}", out_p.display()),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportBackboneJson => {
+                    let out_p = std::path::Path::new("cit_atlas_backbone.json");
+                    self.status_banner = match export_backbone_json(&self.backbone, out_p) {
+                        Ok(_) => format!("Exported SPC main path, RPYS & coupling backbone to {}", out_p.display()),
+                        Err(e) => e,
+                    };
+                }
+                PaletteAction::ExportBackboneCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_backbone.csv");
+                    self.status_banner = match export_backbone_csv(&self.backbone, out_p) {
+                        Ok(_) => format!("Exported SPC main path, RPYS & coupling CSV to {}", out_p.display()),
+                        Err(e) => e,
+                    };
+                }
+                PaletteAction::ExportFieldAuditJson => {
+                    let out_p = std::path::Path::new("cit_atlas_field_audit.json");
+                    self.status_banner = match export_field_audit_json(&self.field_audit, out_p) {
+                        Ok(_) => format!("Exported field-normalized MNCS/Bradford/Lotka audit to {}", out_p.display()),
+                        Err(e) => e,
+                    };
+                }
+                PaletteAction::ExportFieldAuditCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_field_audit.csv");
+                    self.status_banner = match export_field_audit_csv(&self.field_audit, out_p) {
+                        Ok(_) => format!("Exported field-normalized MNCS/Bradford/Lotka CSV to {}", out_p.display()),
+                        Err(e) => e,
+                    };
+                }
+                PaletteAction::ExportAllCsv => {
+                    let out_d = std::path::Path::new(self.csv_export_dir_input.trim());
+                    self.status_banner =
+                        match export_all_csv_suite(&self.raw_papers, &self.raw_edges, &self.analytics, out_d) {
+                            Ok(files) => format!("Exported {} CSV tables to {}", files.len(), out_d.display()),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportBundleJson => {
+                    let out_p = std::path::Path::new("cit_atlas_bundle.json");
+                    self.status_banner =
+                        match export_bundle_json(&self.raw_papers, &self.raw_edges, &self.analytics, out_p) {
+                            Ok(_) => format!("Exported graph bundle to {}", out_p.display()),
+                            Err(e) => e,
+                        };
+                }
             }
             open = false;
         }
@@ -2598,6 +2682,97 @@ impl CitAtlasApp {
                             ui.label(format!(
                                 "[Co-Cite] {} <-> {} | cos={:.3} (n={})",
                                 a, b, cos, shared
+                            ));
+                        }
+                    });
+                });
+            },
+        );
+
+        ui.add_space(6.0);
+        ui.collapsing(
+            format!(
+                "Field-Normalized Impact (MNCS {:.2} · PP_top10 {:.1}%) · Bradford Core ({} Z1 venues, k_B={:.2}) · Lotka alpha={:.2}",
+                self.field_audit.corpus_mncs,
+                self.field_audit.corpus_pp_top10_pct,
+                self.field_audit.bradford_summary.zone1_venues,
+                self.field_audit.bradford_summary.bradford_multiplier_k,
+                self.field_audit.lotka_summary.lotka_alpha_mle,
+            ),
+            |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.weak(format!(
+                        "Bradford Zones (venues/papers): Z1 {}/{} | Z2 {}/{} | Z3 {}/{} | Unique Authors: {} ({:.1}% 1-paper, D_KS={:.3})",
+                        self.field_audit.bradford_summary.zone1_venues,
+                        self.field_audit.bradford_summary.zone1_papers,
+                        self.field_audit.bradford_summary.zone2_venues,
+                        self.field_audit.bradford_summary.zone2_papers,
+                        self.field_audit.bradford_summary.zone3_venues,
+                        self.field_audit.bradford_summary.zone3_papers,
+                        self.field_audit.lotka_summary.unique_authors,
+                        self.field_audit.lotka_summary.single_paper_share_pct,
+                        self.field_audit.lotka_summary.ks_goodness_of_fit,
+                    ));
+                    if ui.small_button("Export Field Audit JSON").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name("cit_atlas_field_audit.json")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_field_audit_json(&self.field_audit, &p) {
+                                    Ok(_) => format!("Exported field audit JSON to {}", p.display()),
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                    if ui.small_button("Export Field Audit CSV").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .set_file_name("cit_atlas_field_audit.csv")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_field_audit_csv(&self.field_audit, &p) {
+                                    Ok(_) => format!("Exported field audit CSV to {}", p.display()),
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                });
+
+                ui.add_space(4.0);
+                ui.columns(2, |cols| {
+                    cols[0].group(|ui| {
+                        ui.label(RichText::new("Discipline MNCS & PP_top10% Scorecard").strong());
+                        for d in &self.field_audit.disciplines {
+                            ui.label(format!(
+                                "{} (n={}, h={}): MNCS={:.2} | PP_top10={:.1}% | CD={:+.2}",
+                                d.discipline_code,
+                                d.paper_count,
+                                d.h_index,
+                                d.mncs,
+                                d.pp_top10_pct,
+                                d.mean_disruption_cd
+                            ));
+                        }
+                    });
+                    cols[1].group(|ui| {
+                        ui.label(RichText::new("Top Bradford Venues & Fractional Authors").strong());
+                        for v in self.field_audit.top_venues.iter().take(4) {
+                            ui.label(format!(
+                                "[Z{}] {} (n={}, MNCS={:.2}, PP_top10={:.0}%)",
+                                v.bradford_zone, v.venue, v.paper_count, v.mncs, v.pp_top10_pct
+                            ));
+                        }
+                        ui.separator();
+                        for a in self.field_audit.top_authors.iter().take(4) {
+                            ui.label(format!(
+                                "#{} {} | h={} g={} | frac_cites={:.1} | NCS={:.2}",
+                                a.rank,
+                                a.author,
+                                a.h_index,
+                                a.g_index,
+                                a.fractional_citations,
+                                a.mean_ncs
                             ));
                         }
                     });
@@ -8521,6 +8696,18 @@ mod tests {
         step_key(&mut app, egui::Key::K, egui::Modifiers::CTRL);
         assert!(app.show_command_palette);
 
+        // ArrowDown twice selects item index 2 (3. Observatory) and Enter switches domain & closes palette
+        step_key(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        step_key(&mut app, egui::Key::ArrowDown, egui::Modifiers::NONE);
+        assert_eq!(app.palette_selected_idx, 2);
+        step_key(&mut app, egui::Key::Enter, egui::Modifiers::NONE);
+        assert!(!app.show_command_palette);
+        assert_eq!(app.domain, ActiveDomain::Observatory);
+
+        step_key(&mut app, egui::Key::K, egui::Modifiers::CTRL);
+        assert!(app.show_command_palette);
+        assert_eq!(app.palette_selected_idx, 0);
+
         step_key(&mut app, egui::Key::Escape, egui::Modifiers::NONE);
         assert!(!app.show_command_palette);
     }
@@ -8531,6 +8718,9 @@ mod tests {
         let mut app = CitAtlasApp::new_with_ctx(&ctx, false, "test".to_string());
         assert!(app.backbone.global_main_path.len() >= 3);
         assert!(!app.backbone.rpys_landmark_peaks.is_empty());
+        assert_eq!(app.field_audit.total_papers, 47);
+        assert!(!app.field_audit.disciplines.is_empty());
+        assert!(!app.field_audit.top_authors.is_empty());
         app.domain = ActiveDomain::Observatory;
         let _ = ctx.run(
             egui::RawInput {

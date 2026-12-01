@@ -1321,17 +1321,17 @@ fn split_on_and_conjunction(s: &str) -> Vec<String> {
     out
 }
 
-fn count_comma_author_group(group: &str) -> usize {
+fn extract_comma_author_group(group: &str) -> Vec<String> {
     let segments: Vec<&str> = group
         .split(',')
         .map(str::trim)
         .filter(|s| !s.is_empty())
         .collect();
     if segments.is_empty() {
-        return 0;
+        return Vec::new();
     }
     if segments.len() == 1 {
-        return 1;
+        return vec![segments[0].to_string()];
     }
 
     // Single-author "Family, Given" (e.g. "Shannon, Claude", "de la Cruz, Juan", "van der Waals, Johannes D.")
@@ -1354,7 +1354,7 @@ fn count_comma_author_group(group: &str) -> usize {
                     .iter()
                     .all(|t| !t.eq_ignore_ascii_case("et") && !t.eq_ignore_ascii_case("al."));
             if all_initials || single_or_given_plus_init || two_word_given {
-                return 1;
+                return vec![format!("{} {}", segments[1], segments[0])];
             }
         }
     }
@@ -1377,51 +1377,79 @@ fn count_comma_author_group(group: &str) -> usize {
             all_init || single_given || given_plus_init
         });
         if all_pairs {
-            return segments.len() / 2;
+            return segments
+                .chunks_exact(2)
+                .map(|pair| format!("{} {}", pair[1], pair[0]))
+                .collect();
         }
     }
 
     // General comma-separated list: only merge trailing initials into a recognized surname segment
-    let mut author_count = 0usize;
+    let mut authors_out = Vec::new();
     let mut i = 0usize;
     while i < segments.len() {
-        author_count += 1;
         if i + 1 < segments.len() && is_family_name_segment(segments[i]) {
             let next_toks: Vec<&str> = segments[i + 1].split_whitespace().collect();
             if !next_toks.is_empty() && next_toks.iter().all(|t| is_initial_token(t)) {
+                authors_out.push(format!("{} {}", segments[i + 1], segments[i]));
                 i += 2;
                 continue;
             }
         }
+        authors_out.push(segments[i].to_string());
         i += 1;
     }
-    author_count
+    authors_out
 }
 
-/// Counts distinct authors in a bibliography string such as `"A. Smith, B. Jones"` or `"Shannon, Claude"`.
-pub fn count_paper_authors(authors: &str) -> usize {
+fn parse_paper_authors_internal(authors: &str) -> (Vec<String>, bool) {
     let trimmed = authors.trim();
     if trimmed.is_empty() {
-        return 1;
+        return (Vec::new(), false);
     }
     let (cleaned, has_et_al) = strip_et_al(trimmed);
     if cleaned.is_empty() {
-        return 1;
+        return (Vec::new(), has_et_al);
     }
 
-    let mut author_count = 0usize;
+    let mut out = Vec::new();
     if cleaned.contains(';') {
         for semi_part in cleaned.split(';').map(str::trim).filter(|s| !s.is_empty()) {
             for and_part in split_on_and_conjunction(semi_part) {
-                author_count += count_comma_author_group(&and_part);
+                out.extend(extract_comma_author_group(&and_part));
             }
         }
     } else {
         for and_part in split_on_and_conjunction(&cleaned) {
-            author_count += count_comma_author_group(&and_part);
+            out.extend(extract_comma_author_group(&and_part));
         }
     }
-    (author_count + usize::from(has_et_al)).max(1)
+    (out, has_et_al)
+}
+
+/// Extracts normalized individual author names from a bibliography string, preserving `"Family, Given"` pairs.
+pub fn extract_paper_authors(authors: &str) -> Vec<String> {
+    let (parsed, _) = parse_paper_authors_internal(authors);
+    if parsed.is_empty() {
+        let trimmed = authors.trim();
+        if trimmed.is_empty() {
+            vec!["Unknown".to_string()]
+        } else {
+            vec![trimmed.to_string()]
+        }
+    } else {
+        parsed
+    }
+}
+
+/// Counts distinct authors in a bibliography string such as `"A. Smith, B. Jones"` or `"Shannon, Claude"`.
+pub fn count_paper_authors(authors: &str) -> usize {
+    let (parsed, has_et_al) = parse_paper_authors_internal(authors);
+    if parsed.is_empty() {
+        1
+    } else {
+        (parsed.len() + usize::from(has_et_al)).max(1)
+    }
 }
 
 pub fn effective_record_citations(rec: &PaperRecord, in_deg: usize) -> u64 {
