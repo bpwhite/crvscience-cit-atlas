@@ -32,6 +32,9 @@ use cit_atlas::export::{
     export_integrity_and_datacite_csv, export_jsd_matrix_csv, export_metrics_csv,
     export_raw_papers_csv, export_synthesis_svg, export_topic_drift_csv,
 };
+use cit_atlas::citation_dynamics::{
+    compute_citation_dynamics, export_citation_dynamics_csv, export_citation_dynamics_json,
+};
 use cit_atlas::field_audit::{
     compute_field_audit, export_field_audit_csv, export_field_audit_json,
 };
@@ -487,6 +490,30 @@ enum Commands {
 
     /// Compute field-normalized MNCS & PP_top10%, Bradford venue zones, and Lotka author productivity
     FieldAudit {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute Price Index (PI_5), Burton-Kebler cited half-life, self-citation rate, and multi-hop retraction contamination cascade
+    CitationDynamics {
         #[arg(long)]
         from_db: Option<PathBuf>,
 
@@ -1441,6 +1468,89 @@ fn main() {
                 println!("Exported Field Audit CSV -> {:?}", csv_p);
             }
         }
+        Some(Commands::CitationDynamics {
+            from_db,
+            from_file,
+            horizon,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..AnalyticsParams::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_citation_dynamics(&analytics, horizon, top_k);
+            let obs = &report.obsolescence;
+            let sc = &report.self_citations;
+            let rc = &report.retraction_cascade;
+            println!(
+                "=== CitAtlas Citation Dynamics, Obsolescence & Retraction Cascade (Horizon {}, {} papers, {} edges) ===",
+                report.horizon_year, report.total_papers, report.total_active_edges
+            );
+            println!(
+                "  Obsolescence: PI_5={:.2}%  Cited Half-Life={:.2}y  Mean Lag={:.2}y  P90 Lag={:.2}y  Immediacy I0={:.3}  Aging lambda={:.4} (T1/2={:.2}y)",
+                obs.price_index_5yr_pct,
+                obs.cited_half_life_years,
+                obs.mean_citation_lag_years,
+                obs.p90_citation_lag_years,
+                obs.immediacy_index,
+                obs.aging_decay_lambda,
+                obs.exponential_half_life_years,
+            );
+            println!(
+                "  Self-Citations: {}/{} edges ({:.2}%), {} papers with incoming self-cites",
+                sc.self_citation_edges,
+                sc.total_edges_checked,
+                sc.corpus_self_citation_rate_pct,
+                sc.papers_with_incoming_self_cites,
+            );
+            println!(
+                "  Retraction Cascade: {} retracted seeds ({} EoC) | 1-hop={} ({} post-retraction edges) | 2-hop={} | 3-hop={} | Total Reach={} ({:.2}%)",
+                rc.retracted_seed_count,
+                rc.expression_of_concern_count,
+                rc.direct_1hop_citing_papers,
+                rc.post_retraction_1hop_edges,
+                rc.secondary_2hop_papers,
+                rc.tertiary_3hop_papers,
+                rc.total_contaminated_reach,
+                rc.contamination_rate_pct,
+            );
+            if !report.disciplines.is_empty() {
+                println!("  Per-Discipline Obsolescence & Self-Citation:");
+                for d in &report.disciplines {
+                    println!(
+                        "    {:>4}  edges={:<4}  PI_5={:>5.1}%  HL={:>5.2}y  MeanLag={:>5.2}y  SelfCite={:>5.1}%",
+                        d.discipline_code,
+                        d.valid_citation_edges,
+                        d.price_index_5yr_pct,
+                        d.cited_half_life_years,
+                        d.mean_citation_lag_years,
+                        d.self_citation_rate_pct,
+                    );
+                }
+            }
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_citation_dynamics_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Citation Dynamics JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_citation_dynamics_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Citation Dynamics CSV -> {:?}", csv_p);
+            }
+        }
     }
     flush_stdio();
 }
@@ -1632,7 +1742,10 @@ mod tests {
     use cit_atlas::crawler::{is_path_allowed_by_robots, parse_google_scholar_html};
     use cit_atlas::downloader::is_valid_pdf_bytes;
     use cit_atlas::export::{csv_escape, export_all_csv_suite, export_gexf, export_graphml};
-    use cit_atlas::field_audit::{
+    use cit_atlas::citation_dynamics::{
+    compute_citation_dynamics, export_citation_dynamics_csv, export_citation_dynamics_json,
+};
+use cit_atlas::field_audit::{
     compute_field_audit, export_field_audit_csv, export_field_audit_json,
 };
 use cit_atlas::graph_viewer::{
@@ -2572,6 +2685,63 @@ use cit_atlas::graph_viewer::{
         export_field_audit_csv(&report, &cp).expect("csv");
         assert!(std::fs::read_to_string(&jp).expect("read json").contains("lotka_alpha_mle"));
         assert!(std::fs::read_to_string(&cp).expect("read csv").contains("bradford_venue,"));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cli_parses_citation_dynamics_subcommand_and_exports_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "citation-dynamics",
+            "--horizon",
+            "2026",
+            "--top-k",
+            "12",
+            "--export-json",
+            "cd.json",
+            "--export-csv",
+            "cd.csv",
+        ])
+        .expect("parse citation-dynamics subcommand");
+        match cli.command {
+            Some(Commands::CitationDynamics {
+                horizon,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(top_k, 12);
+                assert_eq!(export_json, Some(PathBuf::from("cd.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("cd.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
+
+        let (papers, edges) = build_empirical_corpus();
+        let analytics = compute_corpus_analytics(&papers, &edges, &AnalyticsParams::default());
+        let report = compute_citation_dynamics(&analytics, 2026, 12);
+        let tmp_dir = std::env::temp_dir().join(format!(
+            "cit_atlas_citation_dynamics_cli_test_{}",
+            std::process::id()
+        ));
+        let _ = std::fs::remove_dir_all(&tmp_dir);
+        std::fs::create_dir_all(&tmp_dir).expect("mkdir");
+        let jp = tmp_dir.join("citation_dynamics.json");
+        let cp = tmp_dir.join("citation_dynamics.csv");
+        export_citation_dynamics_json(&report, &jp).expect("json");
+        export_citation_dynamics_csv(&report, &cp).expect("csv");
+        assert!(std::fs::read_to_string(&jp)
+            .expect("read json")
+            .contains("price_index_5yr_pct"));
+        assert!(std::fs::read_to_string(&cp)
+            .expect("read csv")
+            .contains("discipline,1,"));
         let _ = std::fs::remove_dir_all(&tmp_dir);
     }
 }

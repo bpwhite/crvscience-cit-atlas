@@ -37,6 +37,10 @@ use crate::export::{
     export_integrity_and_datacite_csv, export_jsd_matrix_csv, export_metrics_csv,
     export_raw_papers_csv, export_synthesis_svg, export_topic_drift_csv, format_bibtex_corpus,
 };
+use crate::citation_dynamics::{
+    compute_citation_dynamics, export_citation_dynamics_csv, export_citation_dynamics_json,
+    CitationDynamicsReport,
+};
 use crate::field_audit::{
     compute_field_audit, export_field_audit_csv, export_field_audit_json, FieldAuditReport,
 };
@@ -158,6 +162,7 @@ pub struct CitAtlasApp {
     pub analytics: CorpusAnalytics,
     pub backbone: BackboneAnalysisReport,
     pub field_audit: FieldAuditReport,
+    pub citation_dynamics: CitationDynamicsReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -308,6 +313,7 @@ impl CitAtlasApp {
         let analytics = compute_corpus_analytics(&raw_papers, &raw_edges, &params);
         let backbone = compute_knowledge_backbone(&analytics, 12);
         let field_audit = compute_field_audit(&analytics, params.horizon_year, 15);
+        let citation_dynamics = compute_citation_dynamics(&analytics, params.horizon_year, 15);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -319,6 +325,7 @@ impl CitAtlasApp {
             analytics,
             backbone,
             field_audit,
+            citation_dynamics,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -408,6 +415,8 @@ impl CitAtlasApp {
         self.analytics = compute_corpus_analytics(&self.raw_papers, &self.raw_edges, &self.params);
         self.backbone = compute_knowledge_backbone(&self.analytics, 12);
         self.field_audit = compute_field_audit(&self.analytics, self.params.horizon_year, 15);
+        self.citation_dynamics =
+            compute_citation_dynamics(&self.analytics, self.params.horizon_year, 15);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1626,6 +1635,8 @@ impl CitAtlasApp {
             ExportBackboneCsv,
             ExportFieldAuditJson,
             ExportFieldAuditCsv,
+            ExportCitationDynamicsJson,
+            ExportCitationDynamicsCsv,
             ExportAllCsv,
             ExportBundleJson,
         }
@@ -1752,6 +1763,16 @@ impl CitAtlasApp {
                 "export field normalized mncs pp_top10 bradford law lotka alpha audit csv",
                 "[Export] Field-Normalized Impact, Bradford & Lotka Audit (.CSV)",
                 PaletteAction::ExportFieldAuditCsv,
+            ),
+            (
+                "export citation dynamics price index half-life obsolescence self-citation retraction cascade json",
+                "[Export] Citation Dynamics: Price Index, Half-Life, Self-Cite & Retraction Cascade (.JSON)",
+                PaletteAction::ExportCitationDynamicsJson,
+            ),
+            (
+                "export citation dynamics price index half-life obsolescence self-citation retraction cascade csv",
+                "[Export] Citation Dynamics: Price Index, Half-Life, Self-Cite & Retraction Cascade (.CSV)",
+                PaletteAction::ExportCitationDynamicsCsv,
             ),
             (
                 "export all 10 csv tables suite",
@@ -1918,6 +1939,28 @@ impl CitAtlasApp {
                         Ok(_) => format!("Exported field-normalized MNCS/Bradford/Lotka CSV to {}", out_p.display()),
                         Err(e) => e,
                     };
+                }
+                PaletteAction::ExportCitationDynamicsJson => {
+                    let out_p = std::path::Path::new("cit_atlas_citation_dynamics.json");
+                    self.status_banner =
+                        match export_citation_dynamics_json(&self.citation_dynamics, out_p) {
+                            Ok(_) => format!(
+                                "Exported Citation Dynamics & Retraction Cascade JSON to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportCitationDynamicsCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_citation_dynamics.csv");
+                    self.status_banner =
+                        match export_citation_dynamics_csv(&self.citation_dynamics, out_p) {
+                            Ok(_) => format!(
+                                "Exported Citation Dynamics & Retraction Cascade CSV to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
                 }
                 PaletteAction::ExportAllCsv => {
                     let out_d = std::path::Path::new(self.csv_export_dir_input.trim());
@@ -2779,6 +2822,106 @@ impl CitAtlasApp {
                 });
             },
         );
+
+        ui.add_space(6.0);
+        egui::CollapsingHeader::new(format!(
+            "Citation Dynamics, Obsolescence & Retraction Cascade (PI_5={:.1}% | HL={:.2}y | Self-Cite={:.1}% | Contam Reach={})",
+            self.citation_dynamics.obsolescence.price_index_5yr_pct,
+            self.citation_dynamics.obsolescence.cited_half_life_years,
+            self.citation_dynamics.self_citations.corpus_self_citation_rate_pct,
+            self.citation_dynamics.retraction_cascade.total_contaminated_reach,
+        ))
+        .default_open(false)
+        .show(ui, |ui| {
+            let obs = &self.citation_dynamics.obsolescence;
+            let sc = &self.citation_dynamics.self_citations;
+            let rc = &self.citation_dynamics.retraction_cascade;
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!(
+                    "Valid Edges: {} | Mean Lag: {:.2}y | P90 Lag: {:.2}y | Immediacy I0: {:.3} | Aging lambda: {:.4} (T1/2={:.2}y)",
+                    obs.valid_citation_edges,
+                    obs.mean_citation_lag_years,
+                    obs.p90_citation_lag_years,
+                    obs.immediacy_index,
+                    obs.aging_decay_lambda,
+                    obs.exponential_half_life_years,
+                ));
+                if ui.small_button("Export Dynamics JSON").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .set_file_name("cit_atlas_citation_dynamics.json")
+                        .save_file()
+                    {
+                        self.status_banner =
+                            match export_citation_dynamics_json(&self.citation_dynamics, &p) {
+                                Ok(_) => format!("Exported citation dynamics JSON to {}", p.display()),
+                                Err(e) => e,
+                            };
+                    }
+                }
+                if ui.small_button("Export Dynamics CSV").clicked() {
+                    if let Some(p) = rfd::FileDialog::new()
+                        .set_file_name("cit_atlas_citation_dynamics.csv")
+                        .save_file()
+                    {
+                        self.status_banner =
+                            match export_citation_dynamics_csv(&self.citation_dynamics, &p) {
+                                Ok(_) => format!("Exported citation dynamics CSV to {}", p.display()),
+                                Err(e) => e,
+                            };
+                    }
+                }
+            });
+            ui.add_space(4.0);
+            ui.columns(2, |cols| {
+                cols[0].group(|ui| {
+                    ui.label(RichText::new("Discipline Obsolescence & Self-Citation").strong());
+                    for d in &self.citation_dynamics.disciplines {
+                        ui.label(format!(
+                            "{} (e={}): PI_5={:.1}% | HL={:.2}y | Mean={:.1}y | Self={:.1}%",
+                            d.discipline_code,
+                            d.valid_citation_edges,
+                            d.price_index_5yr_pct,
+                            d.cited_half_life_years,
+                            d.mean_citation_lag_years,
+                            d.self_citation_rate_pct,
+                        ));
+                    }
+                });
+                cols[1].group(|ui| {
+                    ui.label(RichText::new("Self-Citation & Retraction Cascade Audit").strong());
+                    ui.label(format!(
+                        "Self-Citations: {}/{} edges ({:.1}%) across {} papers",
+                        sc.self_citation_edges,
+                        sc.total_edges_checked,
+                        sc.corpus_self_citation_rate_pct,
+                        sc.papers_with_incoming_self_cites,
+                    ));
+                    ui.label(format!(
+                        "Retraction Seeds: {} ({} EoC) | 1-hop: {} ({} post-ret) | 2-hop: {} | 3-hop: {} | Reach: {:.1}%",
+                        rc.retracted_seed_count,
+                        rc.expression_of_concern_count,
+                        rc.direct_1hop_citing_papers,
+                        rc.post_retraction_1hop_edges,
+                        rc.secondary_2hop_papers,
+                        rc.tertiary_3hop_papers,
+                        rc.contamination_rate_pct,
+                    ));
+                    if !rc.top_contaminated_papers.is_empty() {
+                        ui.separator();
+                        for c in rc.top_contaminated_papers.iter().take(4) {
+                            ui.label(format!(
+                                "[{}-hop] {} | direct={} (post={}) | cites={}",
+                                c.min_hop_distance,
+                                c.short_cite,
+                                c.direct_retracted_refs,
+                                c.post_retraction_direct_refs,
+                                c.effective_citations,
+                            ));
+                        }
+                    }
+                });
+            });
+        });
 
         ui.add_space(6.0);
         ui.label(RichText::new("Scientometric Corpus Leaderboard").strong());
@@ -8721,6 +8864,9 @@ mod tests {
         assert_eq!(app.field_audit.total_papers, 47);
         assert!(!app.field_audit.disciplines.is_empty());
         assert!(!app.field_audit.top_authors.is_empty());
+        assert_eq!(app.citation_dynamics.total_papers, 47);
+        assert!(app.citation_dynamics.obsolescence.valid_citation_edges > 50);
+        assert!(app.citation_dynamics.obsolescence.cited_half_life_years > 0.0);
         app.domain = ActiveDomain::Observatory;
         let _ = ctx.run(
             egui::RawInput {

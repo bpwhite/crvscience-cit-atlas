@@ -25,6 +25,7 @@
 
 pub mod analytics;
 pub mod bio_entity_bridges;
+pub mod citation_dynamics;
 pub mod community_detection;
 pub mod corpus;
 pub mod crawler;
