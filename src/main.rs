@@ -43,6 +43,10 @@ use cit_atlas::graph_viewer::{
 };
 use cit_atlas::gui::{capture_headless_screenshot_view, run_native_gui};
 use cit_atlas::integrity_bridges::run_full_corpus_screening;
+use cit_atlas::interdisciplinarity::{
+    compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
+    export_interdisciplinarity_json,
+};
 use cit_atlas::knowledge_backbone::{
     compute_knowledge_backbone, export_backbone_csv, export_backbone_json,
 };
@@ -514,6 +518,30 @@ enum Commands {
 
     /// Compute Price Index (PI_5), Burton-Kebler cited half-life, self-citation rate, and multi-hop retraction contamination cascade
     CitationDynamics {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute Rao-Stirling interdisciplinarity diversity & Gould-Fernandez 5-role structural brokerage census
+    Interdisciplinarity {
         #[arg(long)]
         from_db: Option<PathBuf>,
 
@@ -1549,6 +1577,61 @@ fn main() {
                     std::process::exit(1);
                 }
                 println!("Exported Citation Dynamics CSV -> {:?}", csv_p);
+            }
+        }
+        Some(Commands::Interdisciplinarity {
+            from_db,
+            from_file,
+            horizon,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..AnalyticsParams::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_interdisciplinarity_audit(&analytics, horizon, top_k);
+            let br = &report.corpus_brokerage;
+            println!(
+                "=== CitAtlas Interdisciplinarity & Gould-Fernandez Brokerage Audit (Horizon {}, {} papers, {} communities) ===",
+                report.horizon_year, report.total_papers, report.active_communities
+            );
+            println!(
+                "  Rao-Stirling Diversity: Corpus Delta={:.4}  Mean Paper Delta={:.4}  Cross-Community Edges={:.2}%",
+                report.corpus_rao_stirling,
+                report.mean_paper_rao_stirling,
+                report.cross_community_edge_pct,
+            );
+            println!(
+                "  Gould-Fernandez Triads (Total={}, External={:.1}%): Coordinator={}  Itinerant={}  Gatekeeper={}  Representative={}  Liaison={}",
+                br.total(),
+                report.external_brokerage_share_pct,
+                br.coordinator,
+                br.itinerant_broker,
+                br.gatekeeper,
+                br.representative,
+                br.liaison,
+            );
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_interdisciplinarity_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Interdisciplinarity JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_interdisciplinarity_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Interdisciplinarity CSV -> {:?}", csv_p);
             }
         }
     }
@@ -2743,5 +2826,41 @@ use cit_atlas::graph_viewer::{
             .expect("read csv")
             .contains("discipline,1,"));
         let _ = std::fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn cli_parses_interdisciplinarity_subcommand_and_exports_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "interdisciplinarity",
+            "--horizon",
+            "2026",
+            "--top-k",
+            "10",
+            "--export-json",
+            "id.json",
+            "--export-csv",
+            "id.csv",
+        ])
+        .expect("parse interdisciplinarity subcommand");
+        match cli.command {
+            Some(Commands::Interdisciplinarity {
+                horizon,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(top_k, 10);
+                assert_eq!(export_json, Some(PathBuf::from("id.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("id.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
     }
 }

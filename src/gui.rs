@@ -44,6 +44,10 @@ use crate::citation_dynamics::{
 use crate::field_audit::{
     compute_field_audit, export_field_audit_csv, export_field_audit_json, FieldAuditReport,
 };
+use crate::interdisciplinarity::{
+    compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
+    export_interdisciplinarity_json, InterdisciplinarityReport,
+};
 use crate::graph_viewer::{
     compute_spotlight_mask, node_radius_for_encoding, node_rgb_for_encoding, BioNodeFilter,
     EgoSpotlightMode, GraphViewerState, NodeColorEncoding, NodeSizeEncoding, ViewerLayoutPreset,
@@ -163,6 +167,7 @@ pub struct CitAtlasApp {
     pub backbone: BackboneAnalysisReport,
     pub field_audit: FieldAuditReport,
     pub citation_dynamics: CitationDynamicsReport,
+    pub interdisciplinarity: InterdisciplinarityReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -314,6 +319,8 @@ impl CitAtlasApp {
         let backbone = compute_knowledge_backbone(&analytics, 12);
         let field_audit = compute_field_audit(&analytics, params.horizon_year, 15);
         let citation_dynamics = compute_citation_dynamics(&analytics, params.horizon_year, 15);
+        let interdisciplinarity =
+            compute_interdisciplinarity_audit(&analytics, params.horizon_year, 15);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -326,6 +333,7 @@ impl CitAtlasApp {
             backbone,
             field_audit,
             citation_dynamics,
+            interdisciplinarity,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -417,6 +425,8 @@ impl CitAtlasApp {
         self.field_audit = compute_field_audit(&self.analytics, self.params.horizon_year, 15);
         self.citation_dynamics =
             compute_citation_dynamics(&self.analytics, self.params.horizon_year, 15);
+        self.interdisciplinarity =
+            compute_interdisciplinarity_audit(&self.analytics, self.params.horizon_year, 15);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1637,6 +1647,8 @@ impl CitAtlasApp {
             ExportFieldAuditCsv,
             ExportCitationDynamicsJson,
             ExportCitationDynamicsCsv,
+            ExportInterdisciplinarityJson,
+            ExportInterdisciplinarityCsv,
             ExportAllCsv,
             ExportBundleJson,
         }
@@ -1773,6 +1785,16 @@ impl CitAtlasApp {
                 "export citation dynamics price index half-life obsolescence self-citation retraction cascade csv",
                 "[Export] Citation Dynamics: Price Index, Half-Life, Self-Cite & Retraction Cascade (.CSV)",
                 PaletteAction::ExportCitationDynamicsCsv,
+            ),
+            (
+                "export interdisciplinarity rao stirling diversity gould fernandez brokerage liaison gatekeeper json",
+                "[Export] Interdisciplinarity: Rao-Stirling Diversity & Gould-Fernandez Brokerage (.JSON)",
+                PaletteAction::ExportInterdisciplinarityJson,
+            ),
+            (
+                "export interdisciplinarity rao stirling diversity gould fernandez brokerage liaison gatekeeper csv",
+                "[Export] Interdisciplinarity: Rao-Stirling Diversity & Gould-Fernandez Brokerage (.CSV)",
+                PaletteAction::ExportInterdisciplinarityCsv,
             ),
             (
                 "export all 10 csv tables suite",
@@ -1961,6 +1983,32 @@ impl CitAtlasApp {
                             ),
                             Err(e) => e,
                         };
+                }
+                PaletteAction::ExportInterdisciplinarityJson => {
+                    let out_p = std::path::Path::new("cit_atlas_interdisciplinarity.json");
+                    self.status_banner = match export_interdisciplinarity_json(
+                        &self.interdisciplinarity,
+                        out_p,
+                    ) {
+                        Ok(_) => format!(
+                            "Exported Interdisciplinarity & Brokerage Audit JSON to {}",
+                            out_p.display()
+                        ),
+                        Err(e) => e,
+                    };
+                }
+                PaletteAction::ExportInterdisciplinarityCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_interdisciplinarity.csv");
+                    self.status_banner = match export_interdisciplinarity_csv(
+                        &self.interdisciplinarity,
+                        out_p,
+                    ) {
+                        Ok(_) => format!(
+                            "Exported Interdisciplinarity & Brokerage Audit CSV to {}",
+                            out_p.display()
+                        ),
+                        Err(e) => e,
+                    };
                 }
                 PaletteAction::ExportAllCsv => {
                     let out_d = std::path::Path::new(self.csv_export_dir_input.trim());
@@ -2922,6 +2970,73 @@ impl CitAtlasApp {
                 });
             });
         });
+
+        let id_header = format!(
+            "Interdisciplinarity & Gould-Fernandez Brokerage (Rao-Stirling={:.3} | Cross-Comm={:.1}% | External Brokerage={:.1}%)",
+            self.interdisciplinarity.corpus_rao_stirling,
+            self.interdisciplinarity.cross_community_edge_pct,
+            self.interdisciplinarity.external_brokerage_share_pct,
+        );
+        egui::CollapsingHeader::new(RichText::new(id_header).strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                let id_rep = &self.interdisciplinarity;
+                let br = &id_rep.corpus_brokerage;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Communities: {} | Corpus Delta: {:.4} | Mean Paper Delta: {:.4} | Triads: {} (Coord={}, Itin={}, Gate={}, Rep={}, Liaison={})",
+                        id_rep.active_communities,
+                        id_rep.corpus_rao_stirling,
+                        id_rep.mean_paper_rao_stirling,
+                        br.total(),
+                        br.coordinator,
+                        br.itinerant_broker,
+                        br.gatekeeper,
+                        br.representative,
+                        br.liaison,
+                    ));
+                    if ui.small_button("Export Interdisc JSON").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .set_file_name("cit_atlas_interdisciplinarity.json")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_interdisciplinarity_json(&self.interdisciplinarity, &p) {
+                                    Ok(_) => format!("Exported Interdisciplinarity JSON to {}", p.display()),
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                    if ui.small_button("Export Interdisc CSV").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CSV", &["csv"])
+                            .set_file_name("cit_atlas_interdisciplinarity.csv")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_interdisciplinarity_csv(&self.interdisciplinarity, &p) {
+                                    Ok(_) => format!("Exported Interdisciplinarity CSV to {}", p.display()),
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                });
+                for p in id_rep.top_bridge_papers.iter().take(5) {
+                    ui.label(format!(
+                        "#{:<2} {} (C{}) | Delta={:.3} (V={} E={:.2} D={:.2}) | ExtBroker={} [{}]",
+                        p.rank,
+                        p.short_cite,
+                        p.community_id,
+                        p.rao_stirling_index,
+                        p.reference_variety,
+                        p.reference_balance,
+                        p.reference_disparity,
+                        p.external_brokerage_count,
+                        p.dominant_brokerage_role,
+                    ));
+                }
+            });
 
         ui.add_space(6.0);
         ui.label(RichText::new("Scientometric Corpus Leaderboard").strong());

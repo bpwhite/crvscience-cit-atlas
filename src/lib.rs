@@ -35,6 +35,7 @@ pub mod field_audit;
 pub mod graph_viewer;
 pub mod gui;
 pub mod integrity_bridges;
+pub mod interdisciplinarity;
 pub mod knowledge_backbone;
 pub mod models;
 pub mod rate_limiter;

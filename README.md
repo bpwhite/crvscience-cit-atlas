@@ -14,11 +14,12 @@ Native safe-Rust (`#![forbid(unsafe_code)]` library / `#![deny(unsafe_code)]` bi
   - Exact Brandes (2001) vertex/edge betweenness for $n \le 1{,}500$ and Horvitz–Thompson stratified pivot Brandes for $n > 1{,}500$ (top-64 hub pivots weighted by $1.0$; remaining uniform non-hub pivots weighted by $(n - H)/(K - H)$).
   - Multi-level Louvain modularity $Q(\gamma)$ and two-level Rosvall–Bergstrom Infomap flow compression $L(M)$ using directed forward edges ($1.0$) and reverse `in_adj` back-flow ($0.25$).
   - Ke et al. (2015) Sleeping Beauty coefficient $B$ & awakening year $t_a$ (excluding pre-publication citations $c_{\text{yr}} < t_{\text{pub}}$), exact unclamped Burt (1992) structural constraint $C_i$, Guimerà–Amaral $(z_i, P_i)$ cartography, all-time/5-year Disruption Index ($CD, CD_5$), DAG HITS hub/authority, sliding-window $I_w(D; T)$ / NMI / PMI / Jensen–Shannon divergence drift, and Publish-or-Perish (`h`, `g`, `hc`, `hI,norm`, `hA`) metrics.
-- **Knowledge Backbone, Co-Citation, Field-Normalized & Citation Dynamics Audit (`src/knowledge_backbone.rs`, `src/field_audit.rs`, `src/citation_dynamics.rs`)**:
+- **Knowledge Backbone, Co-Citation, Field-Normalized, Citation Dynamics & Interdisciplinarity Audit (`src/knowledge_backbone.rs`, `src/field_audit.rs`, `src/citation_dynamics.rs`, `src/interdisciplinarity.rs`)**:
   - $O(V + E)$ Batagelj (2003) / Hummon–Doreian (1989) Search Path Count (`SPC`) Global & Liu–Lu Key-Route Main Path extraction on chronologically ordered citation DAGs.
   - Marx et al. (2014) Reference Publication Year Spectroscopy (`RPYS`) 5-year median deviation landmark-year detection and sparse Salton's cosine / Jaccard **Bibliographic Coupling** and **Co-Citation** pair rankings (available in Tab 3 Observatory, `Ctrl+K` Palette, and `backbone` CLI JSON/CSV exports).
   - Waltman et al. (2011/2013) **Field- & Age-Normalized Citation Impact (`MNCS` & fractional `PP_top10%`)**, **Bradford's Law of Scattering** (Zones 1–3 & multiplier $k_B$), and **Author Productivity Leaderboard** with discrete MLE **Lotka's Law** ($\alpha$, Kolmogorov–Smirnov $D_{KS}$) via Tab 3 Observatory, `Ctrl+K` Palette, and `field-audit` CLI JSON/CSV exports.
   - Price (1970) **Price Index ($PI_5$)**, Burton–Kebler (1960) interpolated **Cited Half-Life**, Garfield Immediacy Index ($I_0$), Egghe–Rousseau exponential aging rate ($\lambda$), Ioannidis author-overlap **Self-Citation Rate**, and multi-hop **Retraction Contamination Cascade** (1-hop direct, post-retraction & 2–3 hop reach) via Tab 3 Observatory, `Ctrl+K` Palette, and `citation-dynamics` CLI JSON/CSV exports.
+  - Stirling (2007) / Porter–Rafols (2009) **Rao–Stirling Interdisciplinarity Diversity ($\Delta = \sum_{i \neq j} d_{ij} p_i p_j$)** decomposed into Variety, Shannon Balance, and cosine Disparity, paired with a **Gould–Fernandez (1989) 5-Role Directed Structural Brokerage Census** (`Coordinator`, `Itinerant Broker`, `Gatekeeper`, `Representative`, `Liaison`) via Tab 3 Observatory, `Ctrl+K` Palette, and `interdisciplinarity` CLI JSON/CSV exports.
 - **`wgpu` WGSL 50,000+ Node Network Renderer & Bio/DataCite Bridges (`src/wgpu_graph.rs`, `src/bio_entity_bridges.rs`, `src/export.rs`)**:
   - 3-pass WGSL compute ForceAtlas2 (`cs_clear_grids`, `cs_bin_nodes`, `cs_forces_and_integrate` with disjoint aligned $3 \times 3$ fine supercell neighborhood and $|\Delta s| > 1$ multipole far-field), uniform `min(viewport_w, viewport_h)` isotropic projection, per-edge `raw_eb` thickness in `fs_edge`, curved Bézier tangent arrowheads clipped outside target node radii, Retraction Watch screening, UniProt/PDB/EPMC bio-entity bridges, GraphML 1.0, Gephi GEXF 1.3, SVG, BibTeX, JSON, and 10 RFC 4180 CSV tables.
 
@@ -53,6 +54,7 @@ Native safe-Rust (`#![forbid(unsafe_code)]` library / `#![deny(unsafe_code)]` bi
 | `backbone` | Compute SPC Global/Key-Route Main Paths, RPYS landmark years & Salton Coupling/Co-Citation | `--from-db`, `--from-file`, `--horizon`, `--exclude-retracted`, `--top-k`, `--export-json`, `--export-csv` |
 | `field-audit` | Compute field-normalized MNCS & `PP_top10%`, Bradford venue zones & Lotka author productivity | `--from-db`, `--from-file`, `--horizon`, `--exclude-retracted`, `--top-k`, `--export-json`, `--export-csv` |
 | `citation-dynamics` | Compute Price Index (`PI_5`), Burton–Kebler cited half-life, self-citation rate & multi-hop retraction contamination cascade | `--from-db`, `--from-file`, `--horizon`, `--exclude-retracted`, `--top-k`, `--export-json`, `--export-csv` |
+| `interdisciplinarity` | Compute Rao–Stirling diversity ($\Delta$, Variety/Balance/Disparity) & Gould–Fernandez 5-role structural brokerage census | `--from-db`, `--from-file`, `--horizon`, `--exclude-retracted`, `--top-k`, `--export-json`, `--export-csv` |
 | `download` | Batch-download Open-Access PDFs | `--doi`, `--from-db`, `--from-file`, `--out-dir`, `--email`, `--pace-ms` |
 | `analyze` | Compute headless scientometrics & drift | `--from-db`, `--from-file`, `--window`, `--stride`, `--half-life`, `--horizon`, `--exclude-retracted`, `--export-csv`, `--export-csv-dir`, `--export-graphml`, `--export-gexf`, `--export-json`, `--export-svg` |
 | `communities` | Run Louvain $Q(\gamma)$ & Infomap $L(M)$ | `--from-db`, `--from-file`, `--resolution`, `--teleport`, `--export-csv`, `--export-graphml`, `--export-gexf`, `--export-json` |
@@ -62,7 +64,7 @@ Native safe-Rust (`#![forbid(unsafe_code)]` library / `#![deny(unsafe_code)]` bi
 ## Quick Start & Headless Validation
 
 ```bash
-cargo test --release   # 76 tests (39 lib + 34 bin + 3 headless_validation)
+cargo test --release   # 80 tests (42 lib + 35 bin + 3 headless_validation)
 cargo run --release
 cargo run --release -- search "quantum mutual information" --providers openaire,inspire,ads --export-csv-dir ./cit_atlas_csv
 cargo run --release -- rate-limits --simulate-burst --export-policies-csv ./domain_rate_policies.csv --export-audit-csv ./crawl_telemetry_audit.csv
