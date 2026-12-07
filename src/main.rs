@@ -43,6 +43,9 @@ use cit_atlas::graph_viewer::{
 };
 use cit_atlas::gui::{capture_headless_screenshot_view, run_native_gui};
 use cit_atlas::integrity_bridges::run_full_corpus_screening;
+use cit_atlas::collaboration_audit::{
+    compute_collaboration_audit, export_collaboration_audit_csv, export_collaboration_audit_json,
+};
 use cit_atlas::interdisciplinarity::{
     compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
     export_interdisciplinarity_json,
@@ -542,6 +545,30 @@ enum Commands {
 
     /// Compute Rao-Stirling interdisciplinarity diversity & Gould-Fernandez 5-role structural brokerage census
     Interdisciplinarity {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute Co-Authorship Collaboration Network (Newman weights, transitivity, assortativity) & Team-Size Disruption Audit
+    Collaboration {
         #[arg(long)]
         from_db: Option<PathBuf>,
 
@@ -1632,6 +1659,57 @@ fn main() {
                     std::process::exit(1);
                 }
                 println!("Exported Interdisciplinarity CSV -> {:?}", csv_p);
+            }
+        }
+        Some(Commands::Collaboration {
+            from_db,
+            from_file,
+            horizon,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..AnalyticsParams::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_collaboration_audit(&analytics, horizon, top_k);
+            println!(
+                "=== CitAtlas Co-Authorship Collaboration & Team-Size Audit (Horizon {}, {} papers, {} authors, {} edges) ===",
+                report.horizon_year,
+                report.papers_evaluated,
+                report.unique_authors,
+                report.collaboration_edges,
+            );
+            println!(
+                "  Mean Team={:.2}  Multi-Author={:.1}%  GCC={} ({:.1}%)  Transitivity={:.3}  Assortativity r={:+.3}  Small-vs-Large CD Gap={:+.3}",
+                report.mean_team_size,
+                report.multi_author_pct,
+                report.giant_component_size,
+                report.giant_component_pct,
+                report.global_transitivity,
+                report.degree_assortativity_r,
+                report.small_vs_large_disruption_gap,
+            );
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_collaboration_audit_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Collaboration Audit JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_collaboration_audit_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Collaboration Audit CSV -> {:?}", csv_p);
             }
         }
     }
@@ -2859,6 +2937,42 @@ use cit_atlas::graph_viewer::{
                 assert_eq!(top_k, 10);
                 assert_eq!(export_json, Some(PathBuf::from("id.json")));
                 assert_eq!(export_csv, Some(PathBuf::from("id.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn cli_parses_collaboration_subcommand_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "collaboration",
+            "--horizon",
+            "2026",
+            "--top-k",
+            "12",
+            "--export-json",
+            "collab.json",
+            "--export-csv",
+            "collab.csv",
+        ])
+        .expect("parse collaboration subcommand");
+        match cli.command {
+            Some(Commands::Collaboration {
+                horizon,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(top_k, 12);
+                assert_eq!(export_json, Some(PathBuf::from("collab.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("collab.csv")));
             }
             other => panic!("Unexpected command: {:?}", other),
         }

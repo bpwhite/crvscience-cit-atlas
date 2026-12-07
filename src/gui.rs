@@ -44,6 +44,10 @@ use crate::citation_dynamics::{
 use crate::field_audit::{
     compute_field_audit, export_field_audit_csv, export_field_audit_json, FieldAuditReport,
 };
+use crate::collaboration_audit::{
+    compute_collaboration_audit, export_collaboration_audit_csv, export_collaboration_audit_json,
+    CollaborationAuditReport,
+};
 use crate::interdisciplinarity::{
     compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
     export_interdisciplinarity_json, InterdisciplinarityReport,
@@ -168,6 +172,7 @@ pub struct CitAtlasApp {
     pub field_audit: FieldAuditReport,
     pub citation_dynamics: CitationDynamicsReport,
     pub interdisciplinarity: InterdisciplinarityReport,
+    pub collaboration: CollaborationAuditReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -321,6 +326,7 @@ impl CitAtlasApp {
         let citation_dynamics = compute_citation_dynamics(&analytics, params.horizon_year, 15);
         let interdisciplinarity =
             compute_interdisciplinarity_audit(&analytics, params.horizon_year, 15);
+        let collaboration = compute_collaboration_audit(&analytics, params.horizon_year, 15);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -334,6 +340,7 @@ impl CitAtlasApp {
             field_audit,
             citation_dynamics,
             interdisciplinarity,
+            collaboration,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -427,6 +434,8 @@ impl CitAtlasApp {
             compute_citation_dynamics(&self.analytics, self.params.horizon_year, 15);
         self.interdisciplinarity =
             compute_interdisciplinarity_audit(&self.analytics, self.params.horizon_year, 15);
+        self.collaboration =
+            compute_collaboration_audit(&self.analytics, self.params.horizon_year, 15);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1649,6 +1658,8 @@ impl CitAtlasApp {
             ExportCitationDynamicsCsv,
             ExportInterdisciplinarityJson,
             ExportInterdisciplinarityCsv,
+            ExportCollaborationJson,
+            ExportCollaborationCsv,
             ExportAllCsv,
             ExportBundleJson,
         }
@@ -1795,6 +1806,16 @@ impl CitAtlasApp {
                 "export interdisciplinarity rao stirling diversity gould fernandez brokerage liaison gatekeeper csv",
                 "[Export] Interdisciplinarity: Rao-Stirling Diversity & Gould-Fernandez Brokerage (.CSV)",
                 PaletteAction::ExportInterdisciplinarityCsv,
+            ),
+            (
+                "export collaboration coauthorship newman transitivity assortativity team size disruption json",
+                "[Export] Co-Authorship Collaboration Network & Team-Size Disruption Audit (.JSON)",
+                PaletteAction::ExportCollaborationJson,
+            ),
+            (
+                "export collaboration coauthorship newman transitivity assortativity team size disruption csv",
+                "[Export] Co-Authorship Collaboration Network & Team-Size Disruption Audit (.CSV)",
+                PaletteAction::ExportCollaborationCsv,
             ),
             (
                 "export all 10 csv tables suite",
@@ -2009,6 +2030,28 @@ impl CitAtlasApp {
                         ),
                         Err(e) => e,
                     };
+                }
+                PaletteAction::ExportCollaborationJson => {
+                    let out_p = std::path::Path::new("cit_atlas_collaboration_audit.json");
+                    self.status_banner =
+                        match export_collaboration_audit_json(&self.collaboration, out_p) {
+                            Ok(_) => format!(
+                                "Exported Co-Authorship Collaboration Audit JSON to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportCollaborationCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_collaboration_audit.csv");
+                    self.status_banner =
+                        match export_collaboration_audit_csv(&self.collaboration, out_p) {
+                            Ok(_) => format!(
+                                "Exported Co-Authorship Collaboration Audit CSV to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
                 }
                 PaletteAction::ExportAllCsv => {
                     let out_d = std::path::Path::new(self.csv_export_dir_input.trim());
@@ -3034,6 +3077,70 @@ impl CitAtlasApp {
                         p.reference_disparity,
                         p.external_brokerage_count,
                         p.dominant_brokerage_role,
+                    ));
+                }
+            });
+
+        let collab_header = format!(
+            "Co-Authorship Collaboration & Team-Size Audit (Authors={} | GCC={:.1}% | Transitivity={:.3} | r={:+.2})",
+            self.collaboration.unique_authors,
+            self.collaboration.giant_component_pct,
+            self.collaboration.global_transitivity,
+            self.collaboration.degree_assortativity_r,
+        );
+        egui::CollapsingHeader::new(RichText::new(collab_header).strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                let c_rep = &self.collaboration;
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "Mean Team={:.2} | Multi-Author={:.1}% | Edges={} | Small-vs-Large CD Gap={:+.3}",
+                        c_rep.mean_team_size,
+                        c_rep.multi_author_pct,
+                        c_rep.collaboration_edges,
+                        c_rep.small_vs_large_disruption_gap,
+                    ));
+                    if ui.small_button("Export Collab JSON").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .set_file_name("cit_atlas_collaboration_audit.json")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_collaboration_audit_json(&self.collaboration, &p) {
+                                    Ok(_) => {
+                                        format!("Exported Collaboration Audit JSON to {}", p.display())
+                                    }
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                    if ui.small_button("Export Collab CSV").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CSV", &["csv"])
+                            .set_file_name("cit_atlas_collaboration_audit.csv")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_collaboration_audit_csv(&self.collaboration, &p) {
+                                    Ok(_) => {
+                                        format!("Exported Collaboration Audit CSV to {}", p.display())
+                                    }
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                });
+                for a in c_rep.top_authors.iter().take(5) {
+                    ui.label(format!(
+                        "#{:<2} {} | Papers={} (Frac={:.2}) | Coauthors={} | NewmanW={:.2} | C={:.2}",
+                        a.rank,
+                        a.author,
+                        a.papers,
+                        a.fractional_papers,
+                        a.coauthor_degree,
+                        a.newman_weighted_degree,
+                        a.local_clustering,
                     ));
                 }
             });
