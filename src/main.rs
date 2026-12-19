@@ -46,6 +46,9 @@ use cit_atlas::integrity_bridges::run_full_corpus_screening;
 use cit_atlas::collaboration_audit::{
     compute_collaboration_audit, export_collaboration_audit_csv, export_collaboration_audit_json,
 };
+use cit_atlas::research_fronts::{
+    compute_research_fronts_audit, export_research_fronts_csv, export_research_fronts_json,
+};
 use cit_atlas::interdisciplinarity::{
     compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
     export_interdisciplinarity_json,
@@ -577,6 +580,33 @@ enum Commands {
 
         #[arg(long, default_value_t = 2026)]
         horizon: i32,
+
+        #[arg(long, default_value_t = false)]
+        exclude_retracted: bool,
+
+        #[arg(long, default_value_t = 15)]
+        top_k: usize,
+
+        #[arg(long)]
+        export_json: Option<PathBuf>,
+
+        #[arg(long)]
+        export_csv: Option<PathBuf>,
+    },
+
+    /// Compute Citation Concentration Inequality (Gini, Palma, CSN alpha), k-Core Decomposition & Research-Front Burst Audit
+    ResearchFronts {
+        #[arg(long)]
+        from_db: Option<PathBuf>,
+
+        #[arg(long)]
+        from_file: Option<PathBuf>,
+
+        #[arg(long, default_value_t = 2026)]
+        horizon: i32,
+
+        #[arg(long, default_value_t = 6)]
+        recent_years: i32,
 
         #[arg(long, default_value_t = false)]
         exclude_retracted: bool,
@@ -1710,6 +1740,63 @@ fn main() {
                     std::process::exit(1);
                 }
                 println!("Exported Collaboration Audit CSV -> {:?}", csv_p);
+            }
+        }
+        Some(Commands::ResearchFronts {
+            from_db,
+            from_file,
+            horizon,
+            recent_years,
+            exclude_retracted,
+            top_k,
+            export_json,
+            export_csv,
+        }) => {
+            let (papers, edges) = load_corpus_from_sources(&from_db, &from_file);
+            let params = AnalyticsParams {
+                horizon_year: horizon,
+                exclude_retracted,
+                ..AnalyticsParams::default()
+            };
+            let analytics = compute_corpus_analytics(&papers, &edges, &params);
+            let report = compute_research_fronts_audit(&analytics, horizon, recent_years, top_k);
+            let alpha_str = report
+                .inequality
+                .csn_alpha
+                .map(|a| format!("{a:.3}"))
+                .unwrap_or_else(|| "NA".to_string());
+            println!(
+                "=== CitAtlas Research Fronts, k-Core & Citation Inequality Audit (Horizon {}, recent {}y, {} papers) ===",
+                report.horizon_year,
+                report.recent_window_years,
+                report.papers_evaluated,
+            );
+            println!(
+                "  Gini={:.3}  Top10%={:.1}%  ZeroCited={:.1}%  CSN alpha={}  k_max={} ({} papers, {:.1}%)  Emerging/Hot Fronts={}",
+                report.inequality.gini_coefficient,
+                report.inequality.top_10_pct_share_pct,
+                report.inequality.zero_cited_pct,
+                alpha_str,
+                report.max_k_core,
+                report.max_core_paper_count,
+                report.max_core_share_pct,
+                report.emerging_front_count,
+            );
+            if let Some(ref json_p) = export_json {
+                if let Err(e) = export_research_fronts_json(&report, json_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Research Fronts Audit JSON -> {:?}", json_p);
+            }
+            if let Some(ref csv_p) = export_csv {
+                if let Err(e) = export_research_fronts_csv(&report, csv_p) {
+                    eprintln!("{}", e);
+                    flush_stdio();
+                    std::process::exit(1);
+                }
+                println!("Exported Research Fronts Audit CSV -> {:?}", csv_p);
             }
         }
     }
@@ -2973,6 +3060,46 @@ use cit_atlas::graph_viewer::{
                 assert_eq!(top_k, 12);
                 assert_eq!(export_json, Some(PathBuf::from("collab.json")));
                 assert_eq!(export_csv, Some(PathBuf::from("collab.csv")));
+            }
+            other => panic!("Unexpected command: {:?}", other),
+        }
+    }
+
+    #[test]
+    fn cli_parses_research_fronts_subcommand_cleanly() {
+        use clap::Parser;
+        use std::path::PathBuf;
+        use super::{Cli, Commands};
+
+        let cli = Cli::try_parse_from([
+            "cit-atlas",
+            "research-fronts",
+            "--horizon",
+            "2026",
+            "--recent-years",
+            "8",
+            "--top-k",
+            "10",
+            "--export-json",
+            "fronts.json",
+            "--export-csv",
+            "fronts.csv",
+        ])
+        .expect("parse research-fronts subcommand");
+        match cli.command {
+            Some(Commands::ResearchFronts {
+                horizon,
+                recent_years,
+                top_k,
+                export_json,
+                export_csv,
+                ..
+            }) => {
+                assert_eq!(horizon, 2026);
+                assert_eq!(recent_years, 8);
+                assert_eq!(top_k, 10);
+                assert_eq!(export_json, Some(PathBuf::from("fronts.json")));
+                assert_eq!(export_csv, Some(PathBuf::from("fronts.csv")));
             }
             other => panic!("Unexpected command: {:?}", other),
         }

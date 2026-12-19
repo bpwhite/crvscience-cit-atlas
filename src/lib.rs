@@ -40,6 +40,7 @@ pub mod interdisciplinarity;
 pub mod knowledge_backbone;
 pub mod models;
 pub mod rate_limiter;
+pub mod research_fronts;
 pub mod search_providers;
 pub mod storage;
 pub mod wgpu_graph;

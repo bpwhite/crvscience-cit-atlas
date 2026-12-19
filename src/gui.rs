@@ -48,6 +48,10 @@ use crate::collaboration_audit::{
     compute_collaboration_audit, export_collaboration_audit_csv, export_collaboration_audit_json,
     CollaborationAuditReport,
 };
+use crate::research_fronts::{
+    compute_research_fronts_audit, export_research_fronts_csv, export_research_fronts_json,
+    ResearchFrontsAuditReport,
+};
 use crate::interdisciplinarity::{
     compute_interdisciplinarity_audit, export_interdisciplinarity_csv,
     export_interdisciplinarity_json, InterdisciplinarityReport,
@@ -173,6 +177,7 @@ pub struct CitAtlasApp {
     pub citation_dynamics: CitationDynamicsReport,
     pub interdisciplinarity: InterdisciplinarityReport,
     pub collaboration: CollaborationAuditReport,
+    pub research_fronts: ResearchFrontsAuditReport,
 
     // UI state
     pub domain: ActiveDomain,
@@ -327,6 +332,8 @@ impl CitAtlasApp {
         let interdisciplinarity =
             compute_interdisciplinarity_audit(&analytics, params.horizon_year, 15);
         let collaboration = compute_collaboration_audit(&analytics, params.horizon_year, 15);
+        let research_fronts =
+            compute_research_fronts_audit(&analytics, params.horizon_year, 6, 15);
         let selected_window_idx = analytics.windows.len().saturating_sub(1);
         let (worker_tx, worker_rx) = mpsc::channel();
 
@@ -341,6 +348,7 @@ impl CitAtlasApp {
             citation_dynamics,
             interdisciplinarity,
             collaboration,
+            research_fronts,
             domain: ActiveDomain::SearchAndDownload,
             disc_filter: None,
             filter_text: String::new(),
@@ -436,6 +444,8 @@ impl CitAtlasApp {
             compute_interdisciplinarity_audit(&self.analytics, self.params.horizon_year, 15);
         self.collaboration =
             compute_collaboration_audit(&self.analytics, self.params.horizon_year, 15);
+        self.research_fronts =
+            compute_research_fronts_audit(&self.analytics, self.params.horizon_year, 6, 15);
         if self.selected_window_idx >= self.analytics.windows.len() {
             self.selected_window_idx = self.analytics.windows.len().saturating_sub(1);
         }
@@ -1660,6 +1670,8 @@ impl CitAtlasApp {
             ExportInterdisciplinarityCsv,
             ExportCollaborationJson,
             ExportCollaborationCsv,
+            ExportResearchFrontsJson,
+            ExportResearchFrontsCsv,
             ExportAllCsv,
             ExportBundleJson,
         }
@@ -1816,6 +1828,16 @@ impl CitAtlasApp {
                 "export collaboration coauthorship newman transitivity assortativity team size disruption csv",
                 "[Export] Co-Authorship Collaboration Network & Team-Size Disruption Audit (.CSV)",
                 PaletteAction::ExportCollaborationCsv,
+            ),
+            (
+                "export research fronts k-core decomposition gini inequality power law burst detection json",
+                "[Export] Research Fronts, k-Core Decomposition & Citation Inequality Audit (.JSON)",
+                PaletteAction::ExportResearchFrontsJson,
+            ),
+            (
+                "export research fronts k-core decomposition gini inequality power law burst detection csv",
+                "[Export] Research Fronts, k-Core Decomposition & Citation Inequality Audit (.CSV)",
+                PaletteAction::ExportResearchFrontsCsv,
             ),
             (
                 "export all 10 csv tables suite",
@@ -2048,6 +2070,28 @@ impl CitAtlasApp {
                         match export_collaboration_audit_csv(&self.collaboration, out_p) {
                             Ok(_) => format!(
                                 "Exported Co-Authorship Collaboration Audit CSV to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportResearchFrontsJson => {
+                    let out_p = std::path::Path::new("cit_atlas_research_fronts_audit.json");
+                    self.status_banner =
+                        match export_research_fronts_json(&self.research_fronts, out_p) {
+                            Ok(_) => format!(
+                                "Exported Research Fronts & k-Core Audit JSON to {}",
+                                out_p.display()
+                            ),
+                            Err(e) => e,
+                        };
+                }
+                PaletteAction::ExportResearchFrontsCsv => {
+                    let out_p = std::path::Path::new("cit_atlas_research_fronts_audit.csv");
+                    self.status_banner =
+                        match export_research_fronts_csv(&self.research_fronts, out_p) {
+                            Ok(_) => format!(
+                                "Exported Research Fronts & k-Core Audit CSV to {}",
                                 out_p.display()
                             ),
                             Err(e) => e,
@@ -3141,6 +3185,79 @@ impl CitAtlasApp {
                         a.coauthor_degree,
                         a.newman_weighted_degree,
                         a.local_clustering,
+                    ));
+                }
+            });
+
+        let rf_header = format!(
+            "Research Fronts, k-Core & Citation Inequality (Gini={:.3} | Top10%={:.1}% | k_max={} | Hot/Emerging={})",
+            self.research_fronts.inequality.gini_coefficient,
+            self.research_fronts.inequality.top_10_pct_share_pct,
+            self.research_fronts.max_k_core,
+            self.research_fronts.emerging_front_count,
+        );
+        egui::CollapsingHeader::new(RichText::new(rf_header).strong())
+            .default_open(false)
+            .show(ui, |ui| {
+                let rf = &self.research_fronts;
+                let alpha_str = rf
+                    .inequality
+                    .csn_alpha
+                    .map(|a| format!("{a:.2}"))
+                    .unwrap_or_else(|| "NA".to_string());
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(format!(
+                        "CSN alpha={} | Core(k={}): {} ({:.1}%, {:.1} cites) vs Periphery ({:.1} cites)",
+                        alpha_str,
+                        rf.max_k_core,
+                        rf.max_core_paper_count,
+                        rf.max_core_share_pct,
+                        rf.core_mean_citations,
+                        rf.periphery_mean_citations,
+                    ));
+                    if ui.small_button("Export Fronts JSON").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("JSON", &["json"])
+                            .set_file_name("cit_atlas_research_fronts_audit.json")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_research_fronts_json(&self.research_fronts, &p) {
+                                    Ok(_) => {
+                                        format!("Exported Research Fronts JSON to {}", p.display())
+                                    }
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                    if ui.small_button("Export Fronts CSV").clicked() {
+                        if let Some(p) = rfd::FileDialog::new()
+                            .add_filter("CSV", &["csv"])
+                            .set_file_name("cit_atlas_research_fronts_audit.csv")
+                            .save_file()
+                        {
+                            self.status_banner =
+                                match export_research_fronts_csv(&self.research_fronts, &p) {
+                                    Ok(_) => {
+                                        format!("Exported Research Fronts CSV to {}", p.display())
+                                    }
+                                    Err(e) => e,
+                                };
+                        }
+                    }
+                });
+                for front in rf.research_fronts.iter().take(5) {
+                    ui.label(format!(
+                        "#{:<2} C{} [{}] ({} papers, {:.0}% recent) | LLR={:+.2} | v_ratio={:.2}x | {} | {}",
+                        front.rank,
+                        front.community_id,
+                        front.dominant_discipline,
+                        front.paper_count,
+                        front.recent_share_pct,
+                        front.signed_burst_llr,
+                        front.velocity_ratio,
+                        front.lifecycle_regime,
+                        front.exemplar_cite,
                     ));
                 }
             });
